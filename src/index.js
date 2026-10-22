@@ -6,7 +6,7 @@ import { discoverArticles } from './discovery.js';
 import { evaluateArticle } from './evaluator.js';
 import { ensureSheet, readExistingUrls, appendArticles, saveToOfflineQueue, flushOfflineQueue } from './sheets.js';
 import { upsertStoredArticles } from './storage.js';
-import { stableKey, log } from './utils.js';
+import { stableKey, log, getScheduleConfig } from './utils.js';
 
 let running = false;
 
@@ -78,9 +78,6 @@ export async function runCycle() {
   }
 }
 
-const everyHours = Math.max(1, Math.min(23, Number(process.env.SEARCH_EVERY_HOURS || 3)));
-const schedule = `0 */${everyHours} * * *`;
-
 const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (isDirectRun) {
@@ -89,11 +86,14 @@ if (isDirectRun) {
     process.exit(0);
   }
 
+  const { cronExpression, timezone, description } = getScheduleConfig();
+
   if ((process.env.RUN_ON_START || 'true').toLowerCase() === 'true') {
     await runCycle();
   }
 
-  cron.schedule(schedule, () => void runCycle(), { timezone: 'UTC' });
-  log('info', `News bot running. Schedule: ${schedule} (UTC); threshold: ${process.env.MIN_RELEVANCE_SCORE || 75}/100`);
+  cron.schedule(cronExpression, () => void runCycle(), { timezone });
+  log('info', `News bot running. Schedule: ${description}; threshold: ${process.env.MIN_RELEVANCE_SCORE || 75}/100`);
 }
+
 

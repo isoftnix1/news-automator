@@ -16,14 +16,41 @@ export async function loadConfig() {
 }
 
 function buildQueries(config) {
-  const terms = (config.keywords?.categories || []).flatMap(c => c.keywords.map(k => ({ category: c.name, keyword: k })));
+  const categories = config.keywords?.categories || [];
   const groups = [];
-  for (let i = 0; i < terms.length; i += 4) groups.push(terms.slice(i, i + 4));
-  return groups.slice(0, Number(process.env.MAX_QUERIES_PER_RUN || 12)).map(group => ({
-    category: [...new Set(group.map(x => x.category))].join(', '),
-    keywords: group.map(x => x.keyword),
-    query: group.map(x => `"${x.keyword.replaceAll('"', '')}"`).join(' OR ')
-  }));
+
+  for (const cat of categories) {
+    const kws = cat.keywords || [];
+    for (let i = 0; i < kws.length; i += 4) {
+      const slice = kws.slice(i, i + 4);
+      groups.push({
+        category: cat.name,
+        keywords: slice,
+        query: slice.map(k => `"${k.replaceAll('"', '')}"`).join(' OR ')
+      });
+    }
+  }
+
+  const maxQueries = Number(process.env.MAX_QUERIES_PER_RUN || 16);
+  if (groups.length <= maxQueries) return groups;
+
+  // Fair round-robin across categories
+  const byCat = new Map();
+  for (const g of groups) {
+    if (!byCat.has(g.category)) byCat.set(g.category, []);
+    byCat.get(g.category).push(g);
+  }
+
+  const selected = [];
+  const buckets = Array.from(byCat.values());
+  while (selected.length < maxQueries && buckets.some(b => b.length > 0)) {
+    for (const b of buckets) {
+      if (b.length > 0 && selected.length < maxQueries) {
+        selected.push(b.shift());
+      }
+    }
+  }
+  return selected;
 }
 
 async function searchGdelt(group) {
@@ -204,8 +231,9 @@ export async function discoverArticles() {
   const feeds = await Promise.all(config.feeds.map(searchRss));
   results.push(...feeds.flat());
 
-  // 4. Keyword Filtering & Lookback Window
-  const keywordList = config.keywords.categories.flatMap(c => c.keywords.map(k => ({ category: c.name, keyword: k })));
+  // 4. Keyword Filtering & Lookback Window (Strict active keywords matching)
+  const keywordList = (config.keywords?.categories || []).flatMap(c => (c.keywords || []).map(k => ({ category: c.name, keyword: k })));
+  const activeKeywordSet = new Set(keywordList.map(k => k.keyword.toLowerCase()));
   const windowMs = Number(process.env.LOOKBACK_HOURS || 72) * 3600 * 1000;
   const now = Date.now();
 
@@ -217,12 +245,20 @@ export async function discoverArticles() {
     }
     const haystack = `${a.title} ${a.description}`.toLowerCase();
     const matches = keywordList.filter(k => haystack.includes(k.keyword.toLowerCase()));
-    a.matchedKeywords = [...new Set([...(a.matchedKeywords || []), ...matches.map(m => m.keyword)])];
-    if (!a.categoryHint && matches.length) {
-      a.categoryHint = [...new Set(matches.map(m => m.category))].join(', ');
+
+    // Strict check: only retain if article matches the CURRENT active keywords
+    const activeMatches = matches.map(m => m.keyword);
+    const existingActive = (a.matchedKeywords || []).filter(k => activeKeywordSet.has(k.toLowerCase()));
+    const allActiveMatches = [...new Set([...activeMatches, ...existingActive])];
+
+    if (allActiveMatches.length === 0) {
+      // Reject article completely if it does not match current configured keywords
+      return false;
     }
-    // Must match either a configured keyword or have category hint
-    return a.matchedKeywords.length > 0 || Boolean(a.categoryHint);
+
+    a.matchedKeywords = allActiveMatches;
+    a.categoryHint = [...new Set(matches.map(m => m.category))].join(', ') || a.categoryHint || 'Custom Category';
+    return true;
   });
 
   // 5. URL & Content Deduplication

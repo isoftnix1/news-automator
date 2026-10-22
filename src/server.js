@@ -9,7 +9,7 @@ import { evaluateArticle } from './evaluator.js';
 import { ensureSheet, appendArticles, readExistingUrls, getClientEmail, flushOfflineQueue } from './sheets.js';
 import { loadStoredArticles, upsertStoredArticles } from './storage.js';
 import { runCycle } from './index.js';
-import { stableKey, log } from './utils.js';
+import { stableKey, log, getScheduleConfig } from './utils.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -346,7 +346,8 @@ app.get('/api/status', async (req, res) => {
       minScore: Number(process.env.MIN_RELEVANCE_SCORE || 75),
       totalStored: stored.length,
       queueCount,
-      isScanning
+      isScanning,
+      schedule: getScheduleConfig().description
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -374,13 +375,12 @@ app.listen(PORT, '0.0.0.0', () => {
   // Automated Background Scheduler
   const autoCronEnabled = (process.env.AUTO_CRON_ENABLED || 'true').toLowerCase() === 'true';
   if (autoCronEnabled) {
-    const everyHours = Math.max(1, Math.min(23, Number(process.env.SEARCH_EVERY_HOURS || 3)));
-    const cronExpression = `0 */${everyHours} * * *`;
+    const { cronExpression, timezone, description } = getScheduleConfig();
     cron.schedule(cronExpression, () => {
-      log('info', `Automated cron triggered (${cronExpression}). Running discovery & sync...`);
+      log('info', `Automated cron triggered (${description}). Running discovery & sync...`);
       void runCycle();
-    }, { timezone: 'UTC' });
-    log('info', `Automated background bot active inside server. Schedule: every ${everyHours}h (${cronExpression} UTC)`);
+    }, { timezone });
+    log('info', `Automated background bot active inside server. Schedule: ${description}`);
 
     // Run first cycle automatically on startup after server is initialized
     if ((process.env.RUN_ON_START || 'true').toLowerCase() === 'true') {
