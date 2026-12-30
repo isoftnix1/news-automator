@@ -638,7 +638,12 @@ function renderAlarms() {
         if (handleUnauthorized(res)) return;
         const data = await res.json();
         if (data.success) {
-          showToast(`"${sched.label}": Found ${data.acceptedCount} news${data.emailResult?.sent ? ' • Emailed' : ''}`);
+          const emailNote = data.emailResult?.sent
+            ? ' • Emailed'
+            : data.emailResult?.error
+              ? ` • Email error: ${data.emailResult.error}`
+              : '';
+          showToast(`"${sched.label}": Found ${data.acceptedCount} news${emailNote}`);
           await Promise.all([fetchSchedules(), fetchArticles(), fetchMeAndStatus()]);
         } else {
           showToast(data.error || 'Run failed');
@@ -882,6 +887,7 @@ async function triggerScan() {
       const parts = [`Found ${data.acceptedCount} news`];
       if (data.sheetsSynced > 0) parts.push(`${data.sheetsSynced} saved to Sheet`);
       if (data.emailResult?.sent) parts.push('emailed to Gmail');
+      else if (data.emailResult?.error) parts.push(`Email failed: ${data.emailResult.error}`);
       showToast(parts.join(' • '));
       await Promise.all([fetchArticles(), fetchMeAndStatus()]);
     } else {
@@ -1283,9 +1289,19 @@ function setupEvents() {
 
 // --- Init ---
 async function init() {
+  const params = new URLSearchParams(window.location.search);
+  const mailerParam = params.get('mailer');
+  if (mailerParam) {
+    window.history.replaceState({}, '', '/');
+  }
   setupEvents();
   const ok = await fetchMeAndStatus();
   if (!ok) return;
+  if (mailerParam === 'connected') {
+    showToast('Gmail API HTTPS mailer connected!');
+  } else if (mailerParam === 'wrong_account') {
+    showToast('Please sign in with the bot sender Gmail (newsmonitor.isoftnix@gmail.com) for bot mailer.');
+  }
   await fetchKeywords();
   await Promise.all([fetchArticles(), fetchSchedules()]);
   setInterval(fetchMeAndStatus, 30000);

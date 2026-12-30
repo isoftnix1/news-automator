@@ -147,11 +147,11 @@ export function createOAuthClient(redirectUri) {
   );
 }
 
-export function createGoogleAuthUrl(req, res) {
+export function createGoogleAuthUrl(req, res, { mode = 'user' } = {}) {
   const redirectUri = getGoogleRedirectUri(req);
   const client = createOAuthClient(redirectUri);
   const nonce = crypto.randomBytes(16).toString('hex');
-  const signedState = signPayload({ nonce, exp: Date.now() + 10 * 60 * 1000 });
+  const signedState = signPayload({ nonce, mode, exp: Date.now() + 10 * 60 * 1000 });
 
   res.cookie(OAUTH_STATE_COOKIE, nonce, {
     httpOnly: true,
@@ -160,17 +160,22 @@ export function createGoogleAuthUrl(req, res) {
     path: '/'
   });
 
+  const scopes = [
+    'openid',
+    'email',
+    'profile',
+    'https://www.googleapis.com/auth/drive.file'
+  ];
+  if (mode === 'bot_mailer') {
+    scopes.push('https://www.googleapis.com/auth/gmail.send');
+  }
+
   return client.generateAuthUrl({
     access_type: 'offline',
     prompt: 'consent',
     include_granted_scopes: true,
     state: signedState,
-    scope: [
-      'openid',
-      'email',
-      'profile',
-      'https://www.googleapis.com/auth/drive.file'
-    ]
+    scope: scopes
   });
 }
 
@@ -179,5 +184,6 @@ export function verifyGoogleOAuthState(req, res, stateParam) {
   const expectedNonce = cookies[OAUTH_STATE_COOKIE];
   res.clearCookie(OAUTH_STATE_COOKIE, { path: '/' });
   const parsed = verifyToken(stateParam);
-  return Boolean(expectedNonce && parsed?.nonce && parsed.nonce === expectedNonce);
+  if (!expectedNonce || !parsed?.nonce || parsed.nonce !== expectedNonce) return null;
+  return { ok: true, mode: parsed.mode || 'user' };
 }

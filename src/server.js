@@ -60,7 +60,12 @@ import {
   createGoogleAuthUrl,
   verifyGoogleOAuthState
 } from './auth.js';
-import { isMailerConfigured, sendOtpEmail, sendNewsDigestEmail } from './mailer.js';
+import {
+  isMailerConfigured,
+  isGmailApiMailerConfigured,
+  sendOtpEmail,
+  sendNewsDigestEmail
+} from './mailer.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -528,7 +533,16 @@ app.get('/auth/google', (req, res) => {
   if (!isGoogleOAuthConfigured()) {
     return res.redirect('/login.html?error=' + encodeURIComponent('Google OAuth is not configured yet in .env (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET).'));
   }
-  const url = createGoogleAuthUrl(req, res);
+  const url = createGoogleAuthUrl(req, res, { mode: 'user' });
+  return res.redirect(url);
+});
+
+// Admin/bot route to authorize Gmail API (HTTPS port 443) for sending emails on Render Free tier
+app.get('/auth/google-bot', (req, res) => {
+  if (!isGoogleOAuthConfigured()) {
+    return res.redirect('/login.html?error=' + encodeURIComponent('Google OAuth is not configured yet in .env.'));
+  }
+  const url = createGoogleAuthUrl(req, res, { mode: 'bot_mailer' });
   return res.redirect(url);
 });
 
@@ -538,7 +552,8 @@ app.get('/auth/google/callback', async (req, res) => {
       return res.redirect('/login.html?error=' + encodeURIComponent(`Google Sign-In cancelled: ${req.query.error}`));
     }
     const { code, state } = req.query;
-    if (!code || !verifyGoogleOAuthState(req, res, state)) {
+    const stateCheck = code ? verifyGoogleOAuthState(req, res, state) : null;
+    if (!stateCheck?.ok) {
       return res.redirect('/login.html?error=' + encodeURIComponent('Invalid Google OAuth state. Please try again.'));
     }
 
@@ -560,8 +575,10 @@ app.get('/auth/google/callback', async (req, res) => {
       tokens
     });
 
-    // If the bot/admin Gmail signs in, store its Drive tokens so Gmail+Password users also get auto-created Sheets
     const botEmail = (process.env.ADMIN_DRIVE_EMAIL || process.env.SMTP_USER || '').trim().toLowerCase();
+    const isBotAccount = !botEmail || profile.email.trim().toLowerCase() === botEmail;
+
+    // If the bot/admin Gmail signs in, store its Drive tokens so Gmail+Password users also get auto-created Sheets
     if (botEmail && profile.email.trim().toLowerCase() === botEmail) {
       const prev = getSystemSetting('bot_drive_tokens') || {};
       setSystemSetting('bot_drive_tokens', {
@@ -570,6 +587,25 @@ app.get('/auth/google/callback', async (req, res) => {
         refresh_token: tokens.refresh_token || prev.refresh_token
       });
       log('info', `[OAuth] Saved bot Drive tokens from ${profile.email} for auto-creating Gmail+Password user sheets.`);
+    }
+
+    if (stateCheck.mode === 'bot_mailer') {
+      if (!isBotAccount) {
+        return res.redirect('/?mailer=wrong_account');
+      }
+      const prevMail = getSystemSetting('bot_mail_tokens') || {};
+      setSystemSetting('bot_mail_tokens', {
+        ...prevMail,
+        ...tokens,
+        refresh_token: tokens.refresh_token || prevMail.refresh_token
+      });
+      const prevDrive = getSystemSetting('bot_drive_tokens') || {};
+      setSystemSetting('bot_drive_tokens', {
+        ...prevDrive,
+        ...tokens,
+        refresh_token: tokens.refresh_token || prevDrive.refresh_token
+      });
+      log('info', `[OAuth] Saved Gmail API mailer tokens from ${profile.email} (HTTPS email delivery ready).`);
     }
 
     // Auto-create user's personal Google Sheet right on Google Sign-In if missing
@@ -583,7 +619,7 @@ app.get('/auth/google/callback', async (req, res) => {
     }
 
     setSessionCookie(res, user.id);
-    return res.redirect('/');
+    return res.redirect(stateCheck.mode === 'bot_mailer' ? '/?mailer=connected' : '/');
   } catch (err) {
     log('error', `[OAuth] Callback failed: ${err.message}`);
     return res.redirect('/login.html?error=' + encodeURIComponent('Google Sign-In failed: ' + err.message));
@@ -905,6 +941,7 @@ app.get('/api/status', requireAuth, async (req, res) => {
       queueCount: effectiveUnsyncedCount,
       isScanning: scanningUsers.has(user.id),
       mailerConfigured: isMailerConfigured(),
+      gmailApiMailerConnected: isGmailApiMailerConfigured(),
       googleOAuthEnabled: isGoogleOAuthConfigured(),
       schedules: listUserSchedules(user.id),
       schedule: getScheduleConfig().description

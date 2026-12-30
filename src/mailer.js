@@ -1,8 +1,30 @@
 import nodemailer from 'nodemailer';
+import axios from 'axios';
+import { google } from 'googleapis';
 import { log } from './utils.js';
+import { getSystemSetting, setSystemSetting } from './db.js';
+
+function getBotMailTokens() {
+  return getSystemSetting('bot_mail_tokens');
+}
+
+export function isGmailApiMailerConfigured() {
+  const tokens = getBotMailTokens();
+  return Boolean(
+    tokens &&
+    (tokens.access_token || tokens.refresh_token) &&
+    process.env.GOOGLE_CLIENT_ID &&
+    process.env.GOOGLE_CLIENT_SECRET
+  );
+}
 
 export function isMailerConfigured() {
-  return Boolean(process.env.SMTP_USER && process.env.SMTP_PASS);
+  return Boolean(
+    process.env.BREVO_API_KEY ||
+    process.env.MAIL_WEBHOOK_URL ||
+    isGmailApiMailerConfigured() ||
+    (process.env.SMTP_USER && process.env.SMTP_PASS)
+  );
 }
 
 function createTransporter() {
@@ -14,6 +36,9 @@ function createTransporter() {
     host,
     port,
     secure,
+    connectionTimeout: 8000,
+    greetingTimeout: 8000,
+    socketTimeout: 12000,
     auth: {
       user: process.env.SMTP_USER,
       pass: process.env.SMTP_PASS
@@ -30,21 +55,171 @@ function escapeHtml(text = '') {
     .replace(/'/g, '&#039;');
 }
 
+function encodeSubjectRfc2047(subject = '') {
+  return `=?UTF-8?B?${Buffer.from(String(subject), 'utf8').toString('base64')}?=`;
+}
+
+export function buildRawMimeEmail({ from, to, subject, text, html }) {
+  const boundary = `nm_boundary_${Date.now().toString(36)}`;
+  const headers = [
+    `From: ${from}`,
+    `To: ${to}`,
+    `Subject: ${encodeSubjectRfc2047(subject)}`,
+    'MIME-Version: 1.0',
+    `Content-Type: multipart/alternative; boundary="${boundary}"`
+  ];
+
+  const body = [
+    `--${boundary}`,
+    'Content-Type: text/plain; charset="UTF-8"',
+    'Content-Transfer-Encoding: base64',
+    '',
+    Buffer.from(String(text || ''), 'utf8').toString('base64'),
+    `--${boundary}`,
+    'Content-Type: text/html; charset="UTF-8"',
+    'Content-Transfer-Encoding: base64',
+    '',
+    Buffer.from(String(html || ''), 'utf8').toString('base64'),
+    `--${boundary}--`
+  ];
+
+  return Buffer.from([...headers, '', ...body].join('\r\n'), 'utf8').toString('base64url');
+}
+
+async function sendViaGmailApi({ fromEmail, to, subject, text, html }) {
+  const tokens = getBotMailTokens();
+  if (!tokens || !process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET) {
+    throw new Error('Gmail API mailer not connected');
+  }
+
+  const auth = new google.auth.OAuth2(
+    process.env.GOOGLE_CLIENT_ID,
+    process.env.GOOGLE_CLIENT_SECRET,
+    process.env.GOOGLE_REDIRECT_URI || undefined
+  );
+  auth.setCredentials(tokens);
+  auth.on('tokens', (newTokens) => {
+    const prev = getSystemSetting('bot_mail_tokens') || {};
+    setSystemSetting('bot_mail_tokens', {
+      ...prev,
+      ...newTokens,
+      refresh_token: newTokens.refresh_token || prev.refresh_token
+    });
+  });
+
+  const gmail = google.gmail({ version: 'v1', auth });
+  const raw = buildRawMimeEmail({
+    from: `"News Monitor" <${fromEmail}>`,
+    to,
+    subject,
+    text,
+    html
+  });
+
+  await gmail.users.messages.send({
+    userId: 'me',
+    requestBody: { raw }
+  });
+}
+
+async function sendViaBrevo({ fromEmail, to, subject, text, html }) {
+  await axios.post('https://api.brevo.com/v3/smtp/email', {
+    sender: { name: 'News Monitor', email: fromEmail },
+    to: [{ email: to }],
+    subject,
+    textContent: text,
+    htmlContent: html
+  }, {
+    timeout: 12000,
+    headers: {
+      'api-key': process.env.BREVO_API_KEY,
+      'Content-Type': 'application/json'
+    }
+  });
+}
+
+async function sendViaWebhook({ fromEmail, to, subject, text, html }) {
+  await axios.post(process.env.MAIL_WEBHOOK_URL, {
+    from: fromEmail,
+    to,
+    subject,
+    text,
+    html,
+    secret: process.env.MAIL_WEBHOOK_SECRET || ''
+  }, {
+    timeout: 12000,
+    headers: { 'Content-Type': 'application/json' }
+  });
+}
+
+async function deliverEmail({ to, subject, text, html }) {
+  const fromEmail = process.env.SMTP_FROM || process.env.SMTP_USER || 'newsmonitor.isoftnix@gmail.com';
+  const errors = [];
+
+  // 1. HTTPS transports first (never blocked on Render Free tier!)
+  if (process.env.BREVO_API_KEY) {
+    try {
+      await sendViaBrevo({ fromEmail, to, subject, text, html });
+      return { sent: true, transport: 'brevo' };
+    } catch (err) {
+      errors.push(`Brevo: ${err.response?.data?.message || err.message}`);
+    }
+  }
+
+  if (process.env.MAIL_WEBHOOK_URL) {
+    try {
+      await sendViaWebhook({ fromEmail, to, subject, text, html });
+      return { sent: true, transport: 'webhook' };
+    } catch (err) {
+      errors.push(`Webhook: ${err.message}`);
+    }
+  }
+
+  if (isGmailApiMailerConfigured()) {
+    try {
+      await sendViaGmailApi({ fromEmail, to, subject, text, html });
+      return { sent: true, transport: 'gmail_api' };
+    } catch (err) {
+      errors.push(`Gmail API: ${err.response?.data?.error?.message || err.message}`);
+    }
+  }
+
+  // 2. Traditional SMTP fallback (works locally & on Render Paid plans)
+  if (process.env.SMTP_USER && process.env.SMTP_PASS) {
+    try {
+      const transporter = createTransporter();
+      await transporter.sendMail({
+        from: `"News Monitor" <${fromEmail}>`,
+        to,
+        subject,
+        text,
+        html
+      });
+      return { sent: true, transport: 'smtp' };
+    } catch (err) {
+      const isTimeout = err.code === 'ETIMEDOUT' || /timeout/i.test(err.message);
+      const hint = isTimeout
+        ? 'SMTP port blocked on Render Free tier — visit /auth/google-bot as admin or set BREVO_API_KEY for HTTPS email delivery'
+        : err.message;
+      errors.push(`SMTP: ${hint}`);
+    }
+  }
+
+  throw new Error(errors.join(' | ') || 'No email transport configured.');
+}
+
 export async function sendOtpEmail(toEmail, otpCode, userName = '') {
   if (!isMailerConfigured()) {
-    log('warn', `[Mailer] SMTP_USER/SMTP_PASS not set. Verification OTP for ${toEmail}: ${otpCode}`);
+    log('warn', `[Mailer] No email transport configured. Verification OTP for ${toEmail}: ${otpCode}`);
     return {
       sent: false,
       simulated: true,
       devOtp: process.env.NODE_ENV === 'production' ? undefined : otpCode,
-      reason: 'SMTP_USER/SMTP_PASS not configured in .env'
+      reason: 'Email transport not configured in .env'
     };
   }
 
-  const from = process.env.SMTP_FROM || process.env.SMTP_USER;
-  const transporter = createTransporter();
   const displayName = escapeHtml(userName || toEmail.split('@')[0]);
-
   const html = `
     <div style="font-family: Inter, Arial, sans-serif; max-width: 520px; margin: 0 auto; padding: 24px; border: 1px solid #E2E8F0; border-radius: 10px; background: #FFFFFF; color: #0F172A;">
       <h2 style="margin: 0 0 8px 0; font-size: 20px;">Verify your News Monitor account</h2>
@@ -56,16 +231,15 @@ export async function sendOtpEmail(toEmail, otpCode, userName = '') {
     </div>
   `;
 
-  await transporter.sendMail({
-    from: `"News Monitor" <${from}>`,
+  const result = await deliverEmail({
     to: toEmail,
     subject: `${otpCode} is your News Monitor verification code`,
     text: `Your News Monitor verification code is ${otpCode}. It expires in 15 minutes.`,
     html
   });
 
-  log('info', `[Mailer] Sent OTP verification email to ${toEmail}`);
-  return { sent: true, simulated: false };
+  log('info', `[Mailer] Sent OTP verification email to ${toEmail} via ${result.transport}`);
+  return { sent: true, simulated: false, transport: result.transport };
 }
 
 export async function sendNewsDigestEmail(toEmail, userName, items, sheetUrl = null, options = {}) {
@@ -74,16 +248,14 @@ export async function sendNewsDigestEmail(toEmail, userName, items, sheetUrl = n
   }
 
   if (!isMailerConfigured()) {
-    log('warn', `[Mailer] SMTP_USER/SMTP_PASS not set. Would have emailed ${items.length} articles to ${toEmail}.`);
+    log('warn', `[Mailer] No email transport configured. Would have emailed ${items.length} articles to ${toEmail}.`);
     return {
       sent: false,
       simulated: true,
-      reason: 'SMTP_USER/SMTP_PASS not configured in .env'
+      reason: 'Email transport not configured'
     };
   }
 
-  const from = process.env.SMTP_FROM || process.env.SMTP_USER;
-  const transporter = createTransporter();
   const displayName = escapeHtml(userName || toEmail.split('@')[0]);
   const scheduleLabel = options?.scheduleLabel ? String(options.scheduleLabel).trim() : '';
   const completionNote = options?.completionNote ? String(options.completionNote).trim() : '';
@@ -149,8 +321,7 @@ export async function sendNewsDigestEmail(toEmail, userName, items, sheetUrl = n
 
   const subjectPrefix = scheduleLabel ? `[${scheduleLabel}] ` : 'News Monitor: ';
 
-  await transporter.sendMail({
-    from: `"News Monitor" <${from}>`,
+  const result = await deliverEmail({
     to: toEmail,
     subject: `${subjectPrefix}${items.length} Latest Industry Update${items.length === 1 ? '' : 's'}`,
     text: items.map((item, i) => {
@@ -161,6 +332,6 @@ export async function sendNewsDigestEmail(toEmail, userName, items, sheetUrl = n
     html
   });
 
-  log('info', `[Mailer] Sent ${items.length} news articles to ${toEmail}`);
-  return { sent: true, simulated: false };
+  log('info', `[Mailer] Sent ${items.length} news articles to ${toEmail} via ${result.transport}`);
+  return { sent: true, simulated: false, transport: result.transport };
 }
