@@ -15,6 +15,22 @@ export async function loadConfig() {
   return { keywords, feeds };
 }
 
+function formatQueryTerm(keyword) {
+  const clean = String(keyword || '').replaceAll('"', '').trim();
+  if (!clean) return '';
+  // Use grouped AND terms for multi-word phrases so real headlines with separated words still match
+  if (/\s+/.test(clean)) return `(${clean})`;
+  return `"${clean}"`;
+}
+
+function matchesKeyword(haystack, keyword) {
+  const kw = String(keyword || '').toLowerCase().trim();
+  if (!kw) return false;
+  if (haystack.includes(kw)) return true;
+  const tokens = kw.split(/\s+/).filter(t => t.length >= 2);
+  return tokens.length > 1 && tokens.every(t => haystack.includes(t));
+}
+
 function buildQueries(config) {
   const categories = config.keywords?.categories || [];
   const groups = [];
@@ -26,7 +42,7 @@ function buildQueries(config) {
       groups.push({
         category: cat.name,
         keywords: slice,
-        query: slice.map(k => `"${k.replaceAll('"', '')}"`).join(' OR ')
+        query: slice.map(formatQueryTerm).filter(Boolean).join(' OR ')
       });
     }
   }
@@ -53,7 +69,7 @@ function buildQueries(config) {
   return selected;
 }
 
-async function searchGdelt(group) {
+async function searchGdelt(group, lookbackHours = Number(process.env.LOOKBACK_HOURS || 72)) {
   if (process.env.GDELT_ENABLED === 'false') return [];
   const endpoint = process.env.GDELT_API_URL || 'https://api.gdeltproject.org/api/v2/doc/doc';
   try {
@@ -64,7 +80,7 @@ async function searchGdelt(group) {
         format: 'json',
         sort: 'DateDesc',
         maxrecords: Number(process.env.MAX_ARTICLES_PER_QUERY || 50),
-        timespan: `${Number(process.env.LOOKBACK_HOURS || 72)}h`
+        timespan: `${lookbackHours}h`
       },
       timeout: 25000,
       headers: { 'User-Agent': 'KeywordNewsIntelligenceBot/1.0 (news research)' }
@@ -88,7 +104,7 @@ async function searchGdelt(group) {
 }
 
 function parseGdeltDate(value) {
-  if (/^\d{14}$/.test(value)) return `${value.slice(0,4)}-${value.slice(4,6)}-${value.slice(6,8)}T${value.slice(8,10)}:${value.slice(10,12)}:${value.slice(12,14)}Z`;
+  if (/^\d{14}$/.test(value)) return `${value.slice(0, 4)}-${value.slice(4, 6)}-${value.slice(6, 8)}T${value.slice(8, 10)}:${value.slice(10, 12)}:${value.slice(12, 14)}Z`;
   const d = new Date(value); return Number.isNaN(d.getTime()) ? '' : d.toISOString();
 }
 
@@ -100,10 +116,10 @@ function inferRegion(domain, url) {
   return 'Worldwide / not determined';
 }
 
-async function searchGoogleNews(group, region = 'India') {
+async function searchGoogleNews(group, region = 'India', lookbackHours = Number(process.env.LOOKBACK_HOURS || 72)) {
   if (process.env.GOOGLE_NEWS_ENABLED === 'false') return [];
   try {
-    const lookbackDays = Math.max(1, Math.round(Number(process.env.LOOKBACK_HOURS || 72) / 24));
+    const lookbackDays = Math.max(1, Math.round(lookbackHours / 24));
     const searchQuery = `(${group.query}) when:${lookbackDays}d`;
     const params = region === 'India'
       ? { q: searchQuery, hl: 'en-IN', gl: 'IN', ceid: 'IN:en' }
@@ -189,16 +205,21 @@ function validDate(value) {
   return Number.isNaN(d.getTime()) ? '' : d.toISOString();
 }
 
-export async function discoverArticles() {
-  const config = await loadConfig();
+export async function discoverArticles(customConfig = null) {
+  const defaultConfig = await loadConfig();
+  const config = {
+    keywords: customConfig?.keywords || defaultConfig.keywords,
+    feeds: customConfig?.feeds || defaultConfig.feeds
+  };
+  const lookbackHours = Number(customConfig?.lookbackHours || process.env.LOOKBACK_HOURS || 72);
   const queryGroups = buildQueries(config);
   const results = [];
 
   // 1. Google News RSS discovery (High reliability, fresh real-time indexed news)
   log('info', `Running Google News RSS queries for ${queryGroups.length} keyword groups...`);
   for (const group of queryGroups) {
-    const indiaArticles = await searchGoogleNews(group, 'India');
-    const globalArticles = await searchGoogleNews(group, 'Worldwide');
+    const indiaArticles = await searchGoogleNews(group, 'India', lookbackHours);
+    const globalArticles = await searchGoogleNews(group, 'Worldwide', lookbackHours);
     results.push(...indiaArticles, ...globalArticles);
     await new Promise(resolve => setTimeout(resolve, 200));
   }
@@ -214,7 +235,7 @@ export async function discoverArticles() {
         break;
       }
       const group = queryGroups[i];
-      const found = await searchGdelt(group);
+      const found = await searchGdelt(group, lookbackHours);
       if (found.length === 0) {
         consecutiveErrors++;
       } else {
@@ -234,7 +255,7 @@ export async function discoverArticles() {
   // 4. Keyword Filtering & Lookback Window (Strict active keywords matching)
   const keywordList = (config.keywords?.categories || []).flatMap(c => (c.keywords || []).map(k => ({ category: c.name, keyword: k })));
   const activeKeywordSet = new Set(keywordList.map(k => k.keyword.toLowerCase()));
-  const windowMs = Number(process.env.LOOKBACK_HOURS || 72) * 3600 * 1000;
+  const windowMs = lookbackHours * 3600 * 1000;
   const now = Date.now();
 
   const filtered = results.filter(a => {
@@ -244,7 +265,7 @@ export async function discoverArticles() {
       if (age > windowMs || age < -3600 * 1000) return false;
     }
     const haystack = `${a.title} ${a.description}`.toLowerCase();
-    const matches = keywordList.filter(k => haystack.includes(k.keyword.toLowerCase()));
+    const matches = keywordList.filter(k => matchesKeyword(haystack, k.keyword));
 
     // Strict check: only retain if article matches the CURRENT active keywords
     const activeMatches = matches.map(m => m.keyword);

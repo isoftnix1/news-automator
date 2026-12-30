@@ -1,4 +1,5 @@
 import { google } from 'googleapis';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { log } from './utils.js';
@@ -73,26 +74,27 @@ function printPermissionWarning(email, sheetId) {
   console.error('='.repeat(82) + '\n');
 }
 
-async function getSheetsClient() {
-  let auth;
+function hasServiceAccountCredentials() {
+  if (process.env.GOOGLE_SERVICE_ACCOUNT_JSON) return true;
+  const keyFile = process.env.GOOGLE_SERVICE_ACCOUNT_FILE || './credentials.json';
+  return fsSync.existsSync(path.resolve(process.cwd(), keyFile));
+}
+
+async function getServiceAccountAuth(scopes = ['https://www.googleapis.com/auth/spreadsheets']) {
   if (process.env.GOOGLE_SERVICE_ACCOUNT_JSON) {
     try {
       const credentials = JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT_JSON);
-      auth = new google.auth.GoogleAuth({
-        credentials,
-        scopes: ['https://www.googleapis.com/auth/spreadsheets']
-      });
+      return new google.auth.GoogleAuth({ credentials, scopes });
     } catch (e) {
       log('warn', `Failed to parse GOOGLE_SERVICE_ACCOUNT_JSON: ${e.message}`);
     }
   }
-  if (!auth) {
-    const keyFile = process.env.GOOGLE_SERVICE_ACCOUNT_FILE || './credentials.json';
-    auth = new google.auth.GoogleAuth({
-      keyFile,
-      scopes: ['https://www.googleapis.com/auth/spreadsheets']
-    });
-  }
+  const keyFile = process.env.GOOGLE_SERVICE_ACCOUNT_FILE || './credentials.json';
+  return new google.auth.GoogleAuth({ keyFile, scopes });
+}
+
+async function getSheetsClient() {
+  const auth = await getServiceAccountAuth(['https://www.googleapis.com/auth/spreadsheets']);
   return google.sheets({ version: 'v4', auth });
 }
 
@@ -125,8 +127,8 @@ export function getArticleTabName(article) {
 }
 
 
-export async function ensureTab(sheets, title) {
-  const id = spreadsheetId();
+export async function ensureTab(sheets, title, targetId = null) {
+  const id = targetId || spreadsheetId();
   const metadata = await sheets.spreadsheets.get({ spreadsheetId: id });
   let sheet = (metadata.data.sheets || []).find(s => s.properties?.title === title);
 
@@ -265,8 +267,8 @@ export async function ensureSheet() {
   }
 }
 
-export async function readExistingUrls(sheets) {
-  const id = spreadsheetId();
+export async function readExistingUrlsFromSheet(sheets, targetId) {
+  const id = targetId || spreadsheetId();
   try {
     const metadata = await sheets.spreadsheets.get({ spreadsheetId: id });
     const titles = (metadata.data.sheets || []).map(s => s.properties?.title).filter(Boolean);
@@ -297,6 +299,10 @@ export async function readExistingUrls(sheets) {
     log('warn', `Could not read existing URLs from sheets: ${error.message}`);
     return new Set();
   }
+}
+
+export async function readExistingUrls(sheets) {
+  return readExistingUrlsFromSheet(sheets, spreadsheetId());
 }
 
 function formatArticleRow(a, e) {
@@ -353,9 +359,9 @@ export async function flushOfflineQueue(sheets) {
   }
 }
 
-async function appendArticlesDirect(sheets, items) {
+export async function appendArticlesToSheet(sheets, targetId, items) {
   if (!items.length) return 0;
-  const id = spreadsheetId();
+  const id = targetId || spreadsheetId();
   const mode = (process.env.SHEET_DATE_MODE || 'both').toLowerCase();
 
   const byTab = new Map();
@@ -367,7 +373,7 @@ async function appendArticlesDirect(sheets, items) {
 
   // 1. Append to Master Tab
   if (mode === 'both' || mode === 'sheet') {
-    const masterInfo = await ensureTab(sheets, masterTab());
+    const masterInfo = await ensureTab(sheets, masterTab(), id);
     const masterValues = items.map(({ article: a, evaluation: e }) => formatArticleRow(a, e));
     await sheets.spreadsheets.values.append({
       spreadsheetId: id,
@@ -383,7 +389,7 @@ async function appendArticlesDirect(sheets, items) {
   // 2. Append to Periodic (Monthly / Daily) Tabs
   if (mode === 'both' || mode === 'tabs') {
     for (const [tabName, tabItems] of byTab.entries()) {
-      const tabInfo = await ensureTab(sheets, tabName);
+      const tabInfo = await ensureTab(sheets, tabName, id);
       const tabValues = tabItems.map(({ article: a, evaluation: e }) => formatArticleRow(a, e));
       await sheets.spreadsheets.values.append({
         spreadsheetId: id,
@@ -400,6 +406,10 @@ async function appendArticlesDirect(sheets, items) {
   return items.length;
 }
 
+async function appendArticlesDirect(sheets, items) {
+  return appendArticlesToSheet(sheets, spreadsheetId(), items);
+}
+
 export async function appendArticles(sheets, items) {
   if (!items.length) return 0;
   try {
@@ -411,4 +421,145 @@ export async function appendArticles(sheets, items) {
     await saveToOfflineQueue(items);
     throw error;
   }
+}
+
+// --- Per-User Google Sheets Support ---
+
+function createOAuthAuthClient(tokens, onTokensUpdate = null) {
+  if (!process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET) {
+    throw new Error('GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET not configured');
+  }
+  const auth = new google.auth.OAuth2(
+    process.env.GOOGLE_CLIENT_ID,
+    process.env.GOOGLE_CLIENT_SECRET,
+    process.env.GOOGLE_REDIRECT_URI || undefined
+  );
+  auth.setCredentials(tokens);
+  if (onTokensUpdate) {
+    auth.on('tokens', (newTokens) => {
+      onTokensUpdate(newTokens);
+    });
+  }
+  return auth;
+}
+
+export function getOAuthSheetsClient(tokens, onTokensUpdate = null) {
+  const auth = createOAuthAuthClient(tokens, onTokensUpdate);
+  return google.sheets({ version: 'v4', auth });
+}
+
+async function shareSpreadsheetWithUser(driveClient, fileId, userEmail) {
+  if (!userEmail) return;
+  try {
+    await driveClient.permissions.create({
+      fileId,
+      sendNotificationEmail: false,
+      requestBody: {
+        type: 'user',
+        role: 'writer',
+        emailAddress: userEmail
+      }
+    });
+    log('info', `[Sheets] Shared personal sheet ${fileId} with ${userEmail}`);
+  } catch (err) {
+    log('warn', `[Sheets] Could not share sheet ${fileId} with ${userEmail}: ${err.message}`);
+  }
+}
+
+export async function createUserSpreadsheet(sheets, title) {
+  const tabTitle = process.env.GOOGLE_SHEET_TAB || 'News';
+  const res = await sheets.spreadsheets.create({
+    requestBody: {
+      properties: { title },
+      sheets: [{ properties: { title: tabTitle } }]
+    }
+  });
+  const createdId = res.data.spreadsheetId;
+  const createdSheetId = res.data.sheets?.[0]?.properties?.sheetId;
+
+  await sheets.spreadsheets.values.update({
+    spreadsheetId: createdId,
+    range: range(tabTitle, 'A1:P1'),
+    valueInputOption: 'RAW',
+    requestBody: { values: [HEADERS] }
+  });
+
+  if (createdSheetId != null) {
+    await formatSheet(sheets, createdId, createdSheetId);
+  }
+
+  return {
+    spreadsheetId: createdId,
+    spreadsheetUrl: res.data.spreadsheetUrl || `https://docs.google.com/spreadsheets/d/${createdId}/edit`
+  };
+}
+
+export async function ensureUserPersonalSheet(user, { onTokensUpdate, onSheetCreated, botDriveTokens, onBotTokensUpdate } = {}) {
+  let userTokens = null;
+  if (user.google_tokens) {
+    try { userTokens = JSON.parse(user.google_tokens); } catch {}
+  }
+
+  const hasOAuthConfig = Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
+  const hasUserOAuth = Boolean(userTokens && (userTokens.access_token || userTokens.refresh_token) && hasOAuthConfig);
+  const hasBotOAuth = Boolean(botDriveTokens && (botDriveTokens.access_token || botDriveTokens.refresh_token) && hasOAuthConfig);
+  const hasSA = hasServiceAccountCredentials();
+
+  // 1. User already has a personal sheet linked/created
+  if (user.personal_sheet_id) {
+    if (hasUserOAuth) {
+      const sheets = getOAuthSheetsClient(userTokens, onTokensUpdate);
+      await ensureTab(sheets, masterTab(), user.personal_sheet_id);
+      return { sheets, spreadsheetId: user.personal_sheet_id, mode: 'oauth' };
+    }
+    if (hasSA) {
+      const auth = await getServiceAccountAuth([
+        'https://www.googleapis.com/auth/spreadsheets',
+        'https://www.googleapis.com/auth/drive.file'
+      ]);
+      const sheets = google.sheets({ version: 'v4', auth });
+      await ensureTab(sheets, masterTab(), user.personal_sheet_id);
+      return { sheets, spreadsheetId: user.personal_sheet_id, mode: 'service_account' };
+    }
+    if (hasBotOAuth) {
+      const sheets = getOAuthSheetsClient(botDriveTokens, onBotTokensUpdate);
+      await ensureTab(sheets, masterTab(), user.personal_sheet_id);
+      return { sheets, spreadsheetId: user.personal_sheet_id, mode: 'bot_drive' };
+    }
+  }
+
+  // 2. Auto-create a brand new personal sheet for this user
+  const sheetTitle = `News Monitor - ${user.email}`;
+
+  if (hasUserOAuth) {
+    const sheets = getOAuthSheetsClient(userTokens, onTokensUpdate);
+    const created = await createUserSpreadsheet(sheets, sheetTitle);
+    if (onSheetCreated) onSheetCreated(created.spreadsheetId);
+    return { sheets, spreadsheetId: created.spreadsheetId, mode: 'oauth' };
+  }
+
+  if (hasSA) {
+    const auth = await getServiceAccountAuth([
+      'https://www.googleapis.com/auth/spreadsheets',
+      'https://www.googleapis.com/auth/drive.file'
+    ]);
+    const sheets = google.sheets({ version: 'v4', auth });
+    const drive = google.drive({ version: 'v3', auth });
+    const created = await createUserSpreadsheet(sheets, sheetTitle);
+    await shareSpreadsheetWithUser(drive, created.spreadsheetId, user.email);
+    if (onSheetCreated) onSheetCreated(created.spreadsheetId);
+    return { sheets, spreadsheetId: created.spreadsheetId, mode: 'service_account' };
+  }
+
+  if (hasBotOAuth) {
+    const auth = createOAuthAuthClient(botDriveTokens, onBotTokensUpdate);
+    const sheets = google.sheets({ version: 'v4', auth });
+    const drive = google.drive({ version: 'v3', auth });
+    const created = await createUserSpreadsheet(sheets, sheetTitle);
+    await shareSpreadsheetWithUser(drive, created.spreadsheetId, user.email);
+    if (onSheetCreated) onSheetCreated(created.spreadsheetId);
+    return { sheets, spreadsheetId: created.spreadsheetId, mode: 'bot_drive' };
+  }
+
+  throw new Error('Personal Google Sheet could not be auto-created yet. Sign in with Google, or have the admin connect the bot Google account / credentials.json.');
 }

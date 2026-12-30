@@ -3,32 +3,49 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>News Monitor</title>
-  <meta name="description" content="Simple industry news and deal monitor.">
+  <title>News Monitor — Market Intelligence</title>
+  <meta name="description" content="Personal industry news, scheduled alarms, Gmail alerts, and Google Sheets monitor.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css">
 </head>
-<body>
+<body class="dashboard-body">
   <!-- Top Navigation -->
   <header class="top-nav">
     <div class="nav-left">
-      <h1 class="nav-title">News Monitor</h1>
-      <span class="nav-subtitle">Industrial & Market Updates</span>
+      <div class="nav-brand-icon" aria-hidden="true">
+        <span class="pulse-ring"></span>
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 1-2 2Zm0 0a2 2 0 0 1-2-2v-9c0-1.1.9-2 2-2h2"/>
+          <path d="M18 14h-8"/><path d="M15 18h-5"/><path d="M10 6h8v4h-8V6Z"/>
+        </svg>
+      </div>
+      <div>
+        <h1 class="nav-title">News Monitor</h1>
+        <span class="nav-subtitle" id="userEmailBadge">Personal Workspace</span>
+      </div>
     </div>
+
     <div class="nav-right">
-      <div id="sheetsStatus" class="sheet-indicator" title="Google Sheets connection status">
+      <div id="sheetsStatus" class="sheet-indicator" title="Personal Google Sheet status">
         <span class="status-dot" id="sheetDot"></span>
         <span id="sheetStatusText">Checking sheet...</span>
       </div>
-      <a href="#" target="_blank" id="sheetLink" class="link-btn" style="display: none;">Open Sheet</a>
-      <button id="syncBtn" class="btn btn-outline" title="Sync queued articles to Google Sheet">
-        Sync to Sheet (<span id="queueCount">0</span>)
+      <a href="#" target="_blank" id="sheetLink" class="link-btn" style="display: none;">Open My Sheet ↗</a>
+      <button id="syncBtn" class="btn btn-outline" title="Sync unsynced articles to your Google Sheet">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+        <span>Sync (<span id="queueCount">0</span>)</span>
       </button>
-      <button id="scanBtn" class="btn btn-primary">
-        Find Latest News
+      <button id="emailNowBtn" class="btn btn-outline" title="Send latest news digest to your Gmail">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>
+        <span>Email Me</span>
       </button>
+      <button id="scanBtn" class="btn btn-primary btn-glow">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <span>Find Latest News</span>
+      </button>
+      <button id="logoutBtn" class="btn btn-ghost" title="Sign out">Logout</button>
     </div>
   </header>
 
@@ -39,97 +56,310 @@
   <div id="loadingBanner" class="loading-banner" style="display: none;">
     <span class="loader"></span>
     <span id="loadingText">Searching latest news articles...</span>
+    <span class="loading-shimmer" aria-hidden="true"></span>
   </div>
 
   <div class="container">
-    <!-- Keywords Section -->
-    <section class="keywords-section">
-      <div class="section-header">
-        <div>
-          <h2>Search Keywords</h2>
-          <p class="section-desc">The bot monitors news matching these keywords. You can add or remove terms anytime.</p>
-        </div>
-        <button id="resetKeywordsBtn" class="btn-text">Reset to Defaults</button>
+    <!-- Executive Overview Strip -->
+    <section class="stats-strip">
+      <div class="stat-card">
+        <span class="stat-label">Active Keywords</span>
+        <strong class="stat-value" id="statKeywords">—</strong>
+        <span class="stat-sub">Across your domains</span>
       </div>
-
-      <!-- Category Filter Tabs -->
-      <div class="category-tabs" id="categoryTabs">
-        <!-- Rendered dynamically: All, BESS & Energy Storage, EV Batteries, etc. -->
+      <div class="stat-card">
+        <span class="stat-label">Saved Intelligence</span>
+        <strong class="stat-value" id="statArticles">—</strong>
+        <span class="stat-sub">Qualified articles</span>
       </div>
-
-      <!-- Keyword Tags Area -->
-      <div class="keywords-box">
-        <div class="tags-container" id="keywordsTags">
-          <!-- Keyword pills rendered here -->
-        </div>
-
-        <form id="addKeywordForm" class="add-keyword-bar">
-          <select id="addKeywordCategory" class="select-input">
-            <!-- Dynamic category options -->
-          </select>
-          <input type="text" id="newKeywordInput" placeholder="Add a new keyword..." required>
-          <button type="submit" class="btn btn-secondary">+ Add</button>
-          <button type="button" id="newCategoryBtn" class="btn btn-outline" title="Add a new category">+ New Category</button>
-        </form>
+      <div class="stat-card">
+        <span class="stat-label">Next News Alarm</span>
+        <strong class="stat-value stat-value-sm" id="statNextAlarm">Not set</strong>
+        <span class="stat-sub" id="statNextAlarmSub">Schedule daily alerts</span>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label">Delivery Channels</span>
+        <strong class="stat-value stat-value-sm" id="statDelivery">Gmail &amp; Sheet</strong>
+        <span class="stat-sub" id="statScheduleSub">Automated daily digest</span>
       </div>
     </section>
 
-    <!-- News Results Section -->
-    <section class="news-section">
-      <div class="news-controls">
-        <div class="search-wrap">
-          <input type="text" id="searchInput" placeholder="Search by headline, company, or location...">
-        </div>
-        <div class="filter-wrap">
-          <select id="feedCategorySelect" class="select-input">
-            <option value="All">All Categories</option>
-          </select>
-          <button id="refreshBtn" class="btn btn-outline" title="Refresh list">Refresh</button>
-        </div>
-      </div>
+    <!-- Sorted Workspace Navigation Tabs -->
+    <nav class="workspace-tabs" role="tablist" aria-label="Dashboard sections">
+      <button type="button" class="workspace-tab active" data-tab="feed" role="tab" aria-selected="true">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 22h16a2 2 0 0 0 2-2V4a2 2 0 0 0-2-2H8a2 2 0 0 0-2 2v16a2 2 0 0 1-2 2Zm0 0a2 2 0 0 1-2-2v-9c0-1.1.9-2 2-2h2"/><path d="M18 14h-8"/><path d="M15 18h-5"/></svg>
+        <span>News Feed &amp; Scan</span>
+      </button>
+      <button type="button" class="workspace-tab" data-tab="alarms" role="tab" aria-selected="false">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2"/><path d="M5 3 2 6"/><path d="m22 6-3-3"/></svg>
+        <span>Scheduled Alarms</span>
+        <span class="tab-pill-badge" id="activeAlarmsBadge">0</span>
+      </button>
+      <button type="button" class="workspace-tab" data-tab="keywords" role="tab" aria-selected="false">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2H2v10l9.29 9.29c.94.94 2.48.94 3.42 0l6.58-6.58c.94-.94.94-2.48 0-3.42L12 2Z"/><path d="M7 7h.01"/></svg>
+        <span>Keywords &amp; Domains</span>
+      </button>
+    </nav>
 
-      <div class="results-meta">
-        <span id="resultsCount">Loading articles...</span>
-      </div>
+    <!-- TAB 1: News Feed & Quick Scan -->
+    <div id="tabFeed" class="tab-panel active">
+      <section class="card-section params-section">
+        <div class="section-header">
+          <div class="section-title-group">
+            <span class="section-icon blue">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+            </span>
+            <div>
+              <h2>Instant Scan Parameters</h2>
+              <p class="section-desc">Set exact article count, AI relevance threshold, lookback window, and auto-delivery.</p>
+            </div>
+          </div>
+          <button id="saveParamsBtn" class="btn btn-secondary">Save Parameters</button>
+        </div>
+        <div class="params-grid">
+          <div class="param-field">
+            <label for="newsCountInput">News Count</label>
+            <input type="number" id="newsCountInput" min="1" max="50" value="10">
+          </div>
+          <div class="param-field">
+            <label for="minScoreInput">Min AI Score (0–100)</label>
+            <input type="number" id="minScoreInput" min="0" max="100" value="75">
+          </div>
+          <div class="param-field">
+            <label for="lookbackHoursInput">Lookback (Hours)</label>
+            <input type="number" id="lookbackHoursInput" min="6" max="168" value="72">
+          </div>
+          <div class="param-toggles">
+            <label class="checkbox-label">
+              <input type="checkbox" id="autoEmailInput" checked>
+              <span>Send to my Gmail</span>
+            </label>
+            <label class="checkbox-label">
+              <input type="checkbox" id="autoSheetInput" checked>
+              <span>Save to my Google Sheet</span>
+            </label>
+          </div>
+        </div>
+      </section>
 
-      <!-- Articles List -->
-      <div id="articlesList" class="articles-list">
-        <!-- Article rows rendered here -->
-      </div>
-    </section>
+      <section class="card-section news-section">
+        <div class="news-controls">
+          <div class="search-wrap">
+            <svg class="search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <input type="text" id="searchInput" placeholder="Search by headline, company, deal value, or location...">
+          </div>
+          <div class="filter-wrap">
+            <select id="feedCategorySelect" class="select-input">
+              <option value="All">All Categories</option>
+            </select>
+            <button id="refreshBtn" class="btn btn-outline" title="Refresh list">Refresh</button>
+          </div>
+        </div>
+
+        <div class="results-meta">
+          <span id="resultsCount">Loading articles...</span>
+        </div>
+
+        <div id="articlesList" class="articles-list"></div>
+      </section>
+    </div>
+
+    <!-- TAB 2: Scheduled Alarms -->
+    <div id="tabAlarms" class="tab-panel" style="display: none;">
+      <section class="card-section alarms-section">
+        <div class="section-header">
+          <div class="section-title-group">
+            <span class="section-icon indigo">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2"/><path d="M5 3 2 6"/><path d="m22 6-3-3"/></svg>
+            </span>
+            <div>
+              <h2>Scheduled News Alarms</h2>
+              <p class="section-desc">Set daily alarms like on your phone — pick time, number of days, domain, and exact news count.</p>
+            </div>
+          </div>
+          <button id="newAlarmBtn" class="btn btn-primary btn-glow">+ Create Alarm</button>
+        </div>
+
+        <div id="alarmsGrid" class="alarms-grid"></div>
+      </section>
+    </div>
+
+    <!-- TAB 3: Keywords & Domains -->
+    <div id="tabKeywords" class="tab-panel" style="display: none;">
+      <section class="card-section keywords-section">
+        <div class="section-header">
+          <div class="section-title-group">
+            <span class="section-icon indigo">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2H2v10l9.29 9.29c.94.94 2.48.94 3.42 0l6.58-6.58c.94-.94.94-2.48 0-3.42L12 2Z"/><path d="M7 7h.01"/></svg>
+            </span>
+            <div>
+              <h2>Your Search Keywords</h2>
+              <p class="section-desc">Tailored strictly to your account. Click any category to filter or add custom terms.</p>
+            </div>
+          </div>
+          <button id="resetKeywordsBtn" class="btn-text">Reset to Defaults</button>
+        </div>
+
+        <div class="category-tabs" id="categoryTabs"></div>
+
+        <div class="keywords-box">
+          <div class="tags-container" id="keywordsTags"></div>
+
+          <form id="addKeywordForm" class="add-keyword-bar">
+            <select id="addKeywordCategory" class="select-input"></select>
+            <input type="text" id="newKeywordInput" placeholder="Add a new keyword..." required>
+            <button type="submit" class="btn btn-secondary">+ Add</button>
+            <button type="button" id="newCategoryBtn" class="btn btn-outline" title="Add a new category">+ New Category</button>
+          </form>
+        </div>
+      </section>
+    </div>
   </div>
 
-  <!-- Sheets Setup Modal -->
+  <!-- Create / Edit Alarm Modal -->
+  <div id="alarmModal" class="modal" style="display: none;">
+    <div class="modal-box modal-box-lg">
+      <div class="modal-top">
+        <h3 id="alarmModalTitle">Create News Alarm</h3>
+        <button id="closeAlarmModalBtn" class="close-x">&times;</button>
+      </div>
+      <form id="alarmForm">
+        <div class="modal-content">
+          <div class="alarm-form-grid">
+            <div class="form-group">
+              <label for="alarmLabelInput">Alarm Name</label>
+              <input type="text" id="alarmLabelInput" placeholder="e.g. Morning Agriculture Brief" required>
+            </div>
+            <div class="form-group">
+              <label for="alarmTimeInput">Trigger Time</label>
+              <input type="time" id="alarmTimeInput" value="08:00" required>
+            </div>
+            <div class="form-group">
+              <label for="alarmTimezoneSelect">Timezone</label>
+              <select id="alarmTimezoneSelect" class="select-input">
+                <option value="Asia/Kolkata">Asia/Kolkata (IST)</option>
+                <option value="UTC">UTC</option>
+                <option value="Asia/Dubai">Asia/Dubai (GST)</option>
+                <option value="Europe/London">Europe/London</option>
+                <option value="America/New_York">America/New_York</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label for="alarmCategorySelect">Domain / Category</label>
+              <select id="alarmCategorySelect" class="select-input">
+                <option value="All">All Categories</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label>Repeat Days</label>
+            <div class="preset-row">
+              <button type="button" class="chip-btn" data-days="*">Every Day</button>
+              <button type="button" class="chip-btn" data-days="1,2,3,4,5">Weekdays</button>
+              <button type="button" class="chip-btn" data-days="0,6">Weekends</button>
+            </div>
+            <div class="days-picker" id="alarmDaysPicker">
+              <label class="day-pill"><input type="checkbox" value="0" checked><span>Sun</span></label>
+              <label class="day-pill"><input type="checkbox" value="1" checked><span>Mon</span></label>
+              <label class="day-pill"><input type="checkbox" value="2" checked><span>Tue</span></label>
+              <label class="day-pill"><input type="checkbox" value="3" checked><span>Wed</span></label>
+              <label class="day-pill"><input type="checkbox" value="4" checked><span>Thu</span></label>
+              <label class="day-pill"><input type="checkbox" value="5" checked><span>Fri</span></label>
+              <label class="day-pill"><input type="checkbox" value="6" checked><span>Sat</span></label>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label for="alarmDurationInput">Schedule Duration (Number of Days)</label>
+            <div class="preset-row">
+              <button type="button" class="chip-btn duration-preset" data-days="7">7 Days</button>
+              <button type="button" class="chip-btn duration-preset" data-days="15">15 Days</button>
+              <button type="button" class="chip-btn duration-preset" data-days="30">30 Days</button>
+              <button type="button" class="chip-btn duration-preset" data-days="">Ongoing (Forever)</button>
+            </div>
+            <input type="number" id="alarmDurationInput" min="1" max="365" placeholder="Leave blank for Ongoing daily">
+          </div>
+
+          <div class="alarm-form-grid-3">
+            <div class="form-group">
+              <label for="alarmNewsCountInput">News Count</label>
+              <input type="number" id="alarmNewsCountInput" min="1" max="50" value="5" required>
+            </div>
+            <div class="form-group">
+              <label for="alarmMinScoreInput">Min AI Score</label>
+              <input type="number" id="alarmMinScoreInput" min="0" max="100" value="75" required>
+            </div>
+            <div class="form-group">
+              <label for="alarmLookbackInput">Lookback (Hours)</label>
+              <input type="number" id="alarmLookbackInput" min="6" max="168" value="24" required>
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label for="alarmCustomKeywordsInput">Custom Keywords (Optional — comma separated)</label>
+            <input type="text" id="alarmCustomKeywordsInput" placeholder="e.g. agritech, agri drone, precision farming (leave empty to use domain keywords)">
+          </div>
+
+          <div class="param-toggles" style="padding-bottom: 0;">
+            <label class="checkbox-label">
+              <input type="checkbox" id="alarmAutoEmailInput" checked>
+              <span>Send to my Gmail</span>
+            </label>
+            <label class="checkbox-label">
+              <input type="checkbox" id="alarmAutoSheetInput" checked>
+              <span>Save to my Google Sheet</span>
+            </label>
+          </div>
+        </div>
+        <div class="modal-bottom">
+          <button type="button" id="cancelAlarmModalBtn" class="btn btn-outline">Cancel</button>
+          <button type="submit" id="saveAlarmBtn" class="btn btn-primary btn-glow">Save Alarm</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Personal Google Sheet Setup Modal -->
   <div id="sheetModal" class="modal" style="display: none;">
     <div class="modal-box">
       <div class="modal-top">
-        <h3>Google Sheet Setup</h3>
+        <h3>Your Personal Google Sheet</h3>
         <button id="closeModalBtn" class="close-x">&times;</button>
       </div>
       <div class="modal-content">
-        <label style="font-weight: 600; font-size: 0.82rem;">1. Google Sheet Link or ID:</label>
+        <div id="oauthSheetBox" class="oauth-sheet-box" style="display: none;">
+          <p>Create a dedicated Google Sheet automatically inside your connected Google Drive:</p>
+          <button id="autoCreateSheetBtn" class="btn btn-primary">Auto-Create My Google Sheet</button>
+        </div>
+
+        <div id="connectGoogleBox" class="oauth-sheet-box" style="display: none;">
+          <p>Want automatic Google Sheet creation in your Google Drive? Connect your Google account:</p>
+          <a href="/auth/google" class="btn btn-secondary">Connect Google Account</a>
+        </div>
+
+        <label style="font-weight: 600; font-size: 0.82rem; margin-top: 4px;">Or link an existing Google Sheet URL / ID:</label>
         <div class="copy-field">
           <input type="text" id="targetSheetUrlInput" placeholder="Paste Google Sheet URL (https://docs.google.com/spreadsheets/d/.../edit)">
           <button id="saveSheetUrlBtn" class="btn btn-secondary">Save URL</button>
         </div>
 
-        <label style="font-weight: 600; font-size: 0.82rem; margin-top: 8px;">2. Share with this Service Account Email (Editor):</label>
-        <div class="copy-field">
-          <input type="text" id="serviceEmailInput" readonly value="news-bot-sa@news-intelligence-bot.iam.gserviceaccount.com">
-          <button id="copyEmailBtn" class="btn btn-secondary">Copy Email</button>
+        <div id="serviceShareBox">
+          <label style="font-weight: 600; font-size: 0.82rem;">If linking manually, share that sheet as Editor with:</label>
+          <div class="copy-field" style="margin-top: 6px;">
+            <input type="text" id="serviceEmailInput" readonly value="">
+            <button id="copyEmailBtn" class="btn btn-secondary">Copy Email</button>
+          </div>
         </div>
 
-        <ol class="steps-list" style="margin-top: 4px;">
-          <li>Open your Google Sheet: <a href="#" target="_blank" id="modalSheetLink">Open Spreadsheet</a></li>
-          <li>Click the <b>Share</b> button in the top right corner.</li>
-          <li>Paste the service account email above and choose <b>Editor</b>.</li>
-          <li>Click <b>Send / Share</b>.</li>
-        </ol>
+        <p style="font-size: 0.82rem;">
+          Current Sheet: <a href="#" target="_blank" id="modalSheetLink">Not linked yet</a>
+        </p>
 
-        <div id="modalAlert" style="font-size: 0.8rem; padding: 6px 10px; border-radius: 6px; display: none;"></div>
+        <div id="modalAlert" style="font-size: 0.8rem; padding: 8px 10px; border-radius: 6px; display: none;"></div>
       </div>
       <div class="modal-bottom">
-        <button id="verifySheetBtn" class="btn btn-secondary">Verify & Sync All News</button>
+        <button id="verifySheetBtn" class="btn btn-secondary">Verify &amp; Sync News</button>
         <button id="doneModalBtn" class="btn btn-primary">Done</button>
       </div>
     </div>
