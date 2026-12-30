@@ -4,13 +4,40 @@ import { log } from './utils.js';
 const DEFAULT_SYSTEM_RULES = `You are a market-intelligence and business news analyst. Evaluate whether a news article is genuinely useful to a business or professional tracking commercial, industrial, technology, and market developments. Prioritize confirmed investments, capex, project announcements, contracts, tenders, acquisitions, partnerships with concrete outcomes, deployments, manufacturing/production capacity, technology breakthroughs, major product launches, and regulatory decisions with direct industry impact. Reject generic explainers, opinion pieces, thin keyword mentions, job listings, stock-price-only stories, repeated syndicated stories, and superficial or unrelated uses of words. Do not invent facts, numbers, locations or company names. If evidence is weak, score low. Return only valid JSON.`;
 
 const CANDIDATE_MODELS = [
-  process.env.GEMINI_MODEL || 'gemini-3.8-flash',
-  'gemini-flash-latest',
-  'gemini-3.5-flash',
-  'gemini-3.1-flash-lite',
-  'gemini-3.1-flash-lite-preview',
-  'gemini-3-flash-preview'
+  ...new Set([
+    process.env.GEMINI_MODEL || 'gemini-3.8-flash',
+    'gemini-3.1-flash-lite',
+    'gemini-3.5-flash',
+    'gemini-flash-latest',
+    'gemini-3.1-flash-lite-preview',
+    'gemini-3-flash-preview'
+  ])
 ];
+
+const GROQ_MODELS = [
+  ...new Set([
+    process.env.GROQ_MODEL || 'openai/gpt-oss-20b',
+    'openai/gpt-oss-120b',
+    'qwen/qwen3.8-27b'
+  ])
+];
+
+// Avoid wasting 15-45s per article retrying models that recently hit quota or timed out
+const modelCooldownUntil = new Map();
+
+function isModelCoolingDown(key) {
+  const until = modelCooldownUntil.get(key);
+  if (!until) return false;
+  if (Date.now() >= until) {
+    modelCooldownUntil.delete(key);
+    return false;
+  }
+  return true;
+}
+
+function setModelCooldown(key, ms) {
+  modelCooldownUntil.set(key, Date.now() + ms);
+}
 
 function cleanJsonText(raw = '') {
   let text = String(raw).trim();
@@ -23,8 +50,11 @@ function cleanJsonText(raw = '') {
 async function callGeminiWithRetry(prompt, key, systemRules = DEFAULT_SYSTEM_RULES) {
   let lastError;
   for (const model of CANDIDATE_MODELS) {
+    const cooldownKey = `gemini:${model}`;
+    if (isModelCoolingDown(cooldownKey)) continue;
+
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-    for (let attempt = 1; attempt <= 3; attempt++) {
+    for (let attempt = 1; attempt <= 2; attempt++) {
       try {
         const response = await axios.post(url, {
           systemInstruction: { parts: [{ text: systemRules }] },
@@ -35,43 +65,97 @@ async function callGeminiWithRetry(prompt, key, systemRules = DEFAULT_SYSTEM_RUL
           }
         }, {
           params: { key },
-          timeout: 45000,
+          timeout: 15000,
           headers: { 'Content-Type': 'application/json' }
         });
 
         const text = response.data?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('').trim();
-        if (text) return text;
+        if (text) return { text, provider: `gemini:${model}` };
       } catch (err) {
         lastError = err;
         const status = err.response?.status;
         const msg = err.response?.data?.error?.message || err.message;
 
-        // If daily quota exceeded on this model, break immediately to the next candidate model
         if (status === 429 && msg.toLowerCase().includes('quota exceeded')) {
-          log('warn', `Gemini model ${model} daily free quota reached. Switching to next fallback model...`);
+          log('warn', `Gemini model ${model} daily free quota reached. Cooling down 15m and switching model...`);
+          setModelCooldown(cooldownKey, 15 * 60 * 1000);
           break;
         }
 
-        // If transient concurrency spike 429 or 503, wait with exponential backoff
         if (status === 429 || status === 503) {
-          const waitTime = attempt * 1500;
-          log('warn', `Gemini (${model}) ${status} transient spike - retrying in ${waitTime}ms (attempt ${attempt}/3)...`);
-          await new Promise(r => setTimeout(r, waitTime));
-          continue;
+          if (attempt < 2) {
+            const waitTime = attempt * 1000;
+            log('warn', `Gemini (${model}) ${status} transient spike - retrying in ${waitTime}ms...`);
+            await new Promise(r => setTimeout(r, waitTime));
+            continue;
+          }
+          setModelCooldown(cooldownKey, 3 * 60 * 1000);
+          break;
         }
 
-        // If other error (e.g. 404 or bad request), break to next candidate model
-        log('warn', `Gemini model ${model} unavailable (${status}: ${msg}), trying fallback model...`);
+        log('warn', `Gemini model ${model} unavailable (${status}: ${msg}), cooling down 3m...`);
+        setModelCooldown(cooldownKey, status === 404 ? 15 * 60 * 1000 : 3 * 60 * 1000);
         break;
       }
     }
   }
-  throw lastError || new Error('All Gemini candidate models failed to return a response.');
+  throw lastError || new Error('All Gemini candidate models failed or are cooling down.');
+}
+
+async function callGroqWithRetry(prompt, groqKey, systemRules = DEFAULT_SYSTEM_RULES) {
+  let lastError;
+  const endpoint = 'https://api.groq.com/openai/v1/chat/completions';
+
+  for (const model of GROQ_MODELS) {
+    const cooldownKey = `groq:${model}`;
+    if (isModelCoolingDown(cooldownKey)) continue;
+
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const response = await axios.post(endpoint, {
+          model,
+          temperature: 0.1,
+          response_format: { type: 'json_object' },
+          messages: [
+            { role: 'system', content: systemRules },
+            { role: 'user', content: prompt }
+          ]
+        }, {
+          timeout: 15000,
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${groqKey}`
+          }
+        });
+
+        const text = response.data?.choices?.[0]?.message?.content?.trim();
+        if (text) return { text, provider: `groq:${model}` };
+      } catch (err) {
+        lastError = err;
+        const status = err.response?.status;
+        const msg = err.response?.data?.error?.message || err.message;
+
+        if (status === 429 && attempt < 2) {
+          await new Promise(r => setTimeout(r, 1200));
+          continue;
+        }
+
+        log('warn', `Groq model ${model} unavailable (${status}: ${msg}), trying next...`);
+        setModelCooldown(cooldownKey, status === 429 ? 2 * 60 * 1000 : 5 * 60 * 1000);
+        break;
+      }
+    }
+  }
+
+  throw lastError || new Error('All Groq models failed.');
 }
 
 export async function evaluateArticle(article) {
-  const key = process.env.GEMINI_API_KEY;
-  if (!key) throw new Error('GEMINI_API_KEY is required for reliable AI relevance filtering.');
+  const geminiKey = process.env.GEMINI_API_KEY;
+  const groqKey = process.env.GROQ_API_KEY;
+  if (!geminiKey && !groqKey) {
+    throw new Error('GEMINI_API_KEY or GROQ_API_KEY is required for AI relevance filtering.');
+  }
 
   const focusTopics = [
     article.categoryHint,
@@ -114,15 +198,37 @@ Return this exact JSON shape:
 }
 The summary must not claim facts absent from the supplied article details. If the headline alone is insufficient, use conservative wording and lower the score.`;
 
-  try {
-    const rawText = await callGeminiWithRetry(prompt, key, dynamicSystemRules);
-    const text = cleanJsonText(rawText);
+  let rawResult = null;
+  let geminiErr = null;
 
+  if (geminiKey) {
+    try {
+      rawResult = await callGeminiWithRetry(prompt, geminiKey, dynamicSystemRules);
+    } catch (err) {
+      geminiErr = err;
+    }
+  }
+
+  if (!rawResult && groqKey) {
+    try {
+      rawResult = await callGroqWithRetry(prompt, groqKey, dynamicSystemRules);
+      log('info', `[Evaluator] Scored via Groq fallback (${rawResult.provider})`);
+    } catch (groqErr) {
+      log('warn', `Groq fallback failed (${groqErr.message})`);
+    }
+  }
+
+  try {
+    if (!rawResult) {
+      throw geminiErr || new Error('No AI provider returned a response.');
+    }
+
+    const text = cleanJsonText(rawResult.text);
     let parsed;
     try {
       parsed = JSON.parse(text);
     } catch {
-      throw new Error(`Gemini returned invalid JSON: ${text.slice(0, 250)}`);
+      throw new Error(`AI returned invalid JSON: ${text.slice(0, 250)}`);
     }
 
     const score = Math.max(0, Math.min(100, Number(parsed.score) || 0));
@@ -142,7 +248,6 @@ The summary must not claim facts absent from the supplied article details. If th
       reason: stringOr(parsed.reason, '')
     };
   } catch (error) {
-    // If all Gemini models are exhausted or rate limited, provide graceful keyword-matched fallback
     log('warn', `AI scoring unavailable (${error.message}). Retaining candidate using keyword heuristic.`);
     const keywordMatches = article.matchedKeywords || [];
     return {
