@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import nodemailer from 'nodemailer';
 import axios from 'axios';
 import { google } from 'googleapis';
@@ -55,31 +56,47 @@ function escapeHtml(text = '') {
     .replace(/'/g, '&#039;');
 }
 
-function encodeSubjectRfc2047(subject = '') {
-  return `=?UTF-8?B?${Buffer.from(String(subject), 'utf8').toString('base64')}?=`;
+function formatSubjectHeader(subject = '') {
+  const clean = String(subject).replace(/[\r\n]+/g, ' ').trim();
+  if (/^[\x20-\x7E]*$/.test(clean)) return clean;
+  return `=?UTF-8?B?${Buffer.from(clean, 'utf8').toString('base64')}?=`;
 }
 
-export function buildRawMimeEmail({ from, to, subject, text, html }) {
-  const boundary = `nm_boundary_${Date.now().toString(36)}`;
+function wrapBase64(str = '') {
+  return String(str).match(/.{1,76}/g)?.join('\r\n') || '';
+}
+
+export function buildRawMimeEmail({ from, to, subject, text, html, replyTo }) {
+  const boundary = `nm_${crypto.randomBytes(8).toString('hex')}`;
+  const emailMatch = String(from).match(/<([^>]+)>/);
+  const senderAddr = emailMatch ? emailMatch[1] : String(from).trim();
+  const domain = senderAddr.includes('@') ? senderAddr.split('@')[1] : 'gmail.com';
+
   const headers = [
+    `Date: ${new Date().toUTCString()}`,
+    `Message-ID: <${crypto.randomUUID()}@${domain}>`,
     `From: ${from}`,
+    `Reply-To: ${replyTo || from}`,
     `To: ${to}`,
-    `Subject: ${encodeSubjectRfc2047(subject)}`,
+    `Subject: ${formatSubjectHeader(subject)}`,
     'MIME-Version: 1.0',
     `Content-Type: multipart/alternative; boundary="${boundary}"`
   ];
+
+  const textB64 = wrapBase64(Buffer.from(String(text || ''), 'utf8').toString('base64'));
+  const htmlB64 = wrapBase64(Buffer.from(String(html || ''), 'utf8').toString('base64'));
 
   const body = [
     `--${boundary}`,
     'Content-Type: text/plain; charset="UTF-8"',
     'Content-Transfer-Encoding: base64',
     '',
-    Buffer.from(String(text || ''), 'utf8').toString('base64'),
+    textB64,
     `--${boundary}`,
     'Content-Type: text/html; charset="UTF-8"',
     'Content-Transfer-Encoding: base64',
     '',
-    Buffer.from(String(html || ''), 'utf8').toString('base64'),
+    htmlB64,
     `--${boundary}--`
   ];
 
@@ -220,16 +237,20 @@ export async function sendOtpEmail(toEmail, otpCode, userName = '') {
   }
 
   const displayName = escapeHtml(userName || toEmail.split('@')[0]);
-  const html = `
-    <div style="font-family: Inter, Arial, sans-serif; max-width: 520px; margin: 0 auto; padding: 24px; border: 1px solid #E2E8F0; border-radius: 10px; background: #FFFFFF; color: #0F172A;">
-      <h2 style="margin: 0 0 8px 0; font-size: 20px;">Verify your News Monitor account</h2>
-      <p style="margin: 0 0 18px 0; color: #475569; font-size: 14px;">Hi ${displayName}, enter this verification code to activate your personal news monitor:</p>
-      <div style="background: #F1F5F9; border-radius: 8px; padding: 16px; text-align: center; font-size: 28px; font-weight: 700; letter-spacing: 6px; color: #0F172A; margin-bottom: 18px;">
-        ${escapeHtml(otpCode)}
-      </div>
-      <p style="margin: 0; color: #64748B; font-size: 12px;">This code expires in 15 minutes. If you did not request this, you can safely ignore this email.</p>
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8"><title>Verification Code</title></head>
+<body style="margin:0;padding:16px;background:#F8FAFC;font-family:Arial,Helvetica,sans-serif;color:#0F172A;">
+  <div style="max-width:520px;margin:0 auto;padding:24px;border:1px solid #E2E8F0;border-radius:10px;background:#FFFFFF;">
+    <h2 style="margin:0 0 8px 0;font-size:20px;">Verify your News Monitor account</h2>
+    <p style="margin:0 0 18px 0;color:#475569;font-size:14px;">Hi ${displayName}, enter this verification code to activate your personal news monitor:</p>
+    <div style="background:#F1F5F9;border-radius:8px;padding:16px;text-align:center;font-size:28px;font-weight:700;letter-spacing:6px;color:#0F172A;margin-bottom:18px;">
+      ${escapeHtml(otpCode)}
     </div>
-  `;
+    <p style="margin:0;color:#64748B;font-size:12px;">This code expires in 15 minutes. Sent to ${escapeHtml(toEmail)} upon account registration.</p>
+  </div>
+</body>
+</html>`;
 
   const result = await deliverEmail({
     to: toEmail,
@@ -303,32 +324,46 @@ export async function sendNewsDigestEmail(toEmail, userName, items, sheetUrl = n
     ? `<div style="margin-top:14px;padding:10px 12px;border-radius:6px;background:#FEF3C7;color:#92400E;font-size:12px;">${escapeHtml(completionNote)}</div>`
     : '';
 
-  const html = `
-    <div style="font-family: Inter, Arial, sans-serif; max-width: 640px; margin: 0 auto; padding: 24px; background: #F8FAFC; color: #0F172A;">
-      <div style="background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 10px; padding: 24px;">
-        ${scheduleBanner}
-        <h2 style="margin: 0 0 6px 0; font-size: 20px;">Latest News Intelligence (${items.length})</h2>
-        <p style="margin: 0 0 12px 0; color: #475569; font-size: 14px;">Hi ${displayName}, here are the top ${items.length} news updates matching your parameters.</p>
-        ${sheetCta}
-        <div style="margin-top: 18px; border-top: 1px solid #E2E8F0;">
-          ${rowsHtml}
-        </div>
-        ${completionBanner}
-        <p style="margin: 18px 0 0 0; font-size: 12px; color: #64748B;">Sent automatically by News Monitor.</p>
-      </div>
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8"><title>News Monitor Updates</title></head>
+<body style="margin:0;padding:16px;background:#F8FAFC;font-family:Arial,Helvetica,sans-serif;color:#0F172A;">
+  <div style="max-width:640px;margin:0 auto;background:#FFFFFF;border:1px solid #E2E8F0;border-radius:10px;padding:24px;">
+    ${scheduleBanner}
+    <h2 style="margin:0 0 6px 0;font-size:20px;">Your News Updates (${items.length})</h2>
+    <p style="margin:0 0 12px 0;color:#475569;font-size:14px;">Hi ${displayName}, here are the ${items.length} news update${items.length === 1 ? '' : 's'} matching your News Monitor keywords.</p>
+    ${sheetCta}
+    <div style="margin-top:18px;border-top:1px solid #E2E8F0;">
+      ${rowsHtml}
     </div>
-  `;
+    ${completionBanner}
+    <p style="margin:18px 0 0 0;font-size:12px;color:#64748B;">Sent to ${escapeHtml(toEmail)} because news alerts are enabled on your News Monitor account.</p>
+  </div>
+</body>
+</html>`;
 
-  const subjectPrefix = scheduleLabel ? `[${scheduleLabel}] ` : 'News Monitor: ';
+  const dateTag = new Date().toISOString().slice(0, 10);
+  const subjectTitle = scheduleLabel
+    ? `${scheduleLabel} - ${items.length} News Update${items.length === 1 ? '' : 's'} (${dateTag})`
+    : `News Monitor: ${items.length} Update${items.length === 1 ? '' : 's'} (${dateTag})`;
+
+  const textBody = [
+    `Hi ${userName || toEmail.split('@')[0]},`,
+    '',
+    `Here are your ${items.length} news updates (${dateTag}):`,
+    '',
+    ...items.map((item, i) => {
+      const a = item.article || item;
+      const e = item.evaluation || {};
+      return `${i + 1}. ${a.title} (Score: ${e.score ?? 0}/100 | ${a.source || 'News'})\n${e.summary || ''}\nLink: ${a.url}\n`;
+    }),
+    sheetUrl ? `Your Google Sheet: ${sheetUrl}` : ''
+  ].filter(Boolean).join('\n');
 
   const result = await deliverEmail({
     to: toEmail,
-    subject: `${subjectPrefix}${items.length} Latest Industry Update${items.length === 1 ? '' : 's'}`,
-    text: items.map((item, i) => {
-      const a = item.article || item;
-      const e = item.evaluation || {};
-      return `${i + 1}. [${e.score ?? 0}/100] ${a.title}\n${e.summary || ''}\n${a.url}\n`;
-    }).join('\n'),
+    subject: subjectTitle,
+    text: textBody,
     html
   });
 
