@@ -332,7 +332,7 @@ export function getUserPreferences(userId) {
     categories,
     regions,
     newsCount: Number(row.news_count) || 10,
-    minScore: Number(row.min_score) || 75,
+    minScore: row.min_score != null && Number.isFinite(Number(row.min_score)) ? Number(row.min_score) : 75,
     lookbackHours: Number(row.lookback_hours) || 72,
     autoEmail: Boolean(row.auto_email),
     autoSheet: Boolean(row.auto_sheet),
@@ -340,35 +340,57 @@ export function getUserPreferences(userId) {
   };
 }
 
+function normalizeCategoryList(rawCategories) {
+  const byKey = new Map();
+  for (const raw of rawCategories) {
+    if (!raw || typeof raw !== 'object') continue;
+    const name = String(raw.name || '').trim().slice(0, 80);
+    if (!name || name.toLowerCase() === 'all' || name.toLowerCase() === 'all categories') continue;
+
+    const key = name.toLowerCase();
+    if (!byKey.has(key)) {
+      byKey.set(key, { name, keywords: [], seenKw: new Set() });
+    }
+    const bucket = byKey.get(key);
+    const kws = Array.isArray(raw.keywords) ? raw.keywords : [];
+    for (const item of kws) {
+      const kw = String(item || '').trim().slice(0, 120);
+      if (!kw) continue;
+      const kwLower = kw.toLowerCase();
+      if (!bucket.seenKw.has(kwLower)) {
+        bucket.seenKw.add(kwLower);
+        bucket.keywords.push(kw);
+      }
+    }
+  }
+  return [...byKey.values()].map(({ name, keywords }) => ({ name, keywords }));
+}
+
 export function saveUserPreferences(userId, prefs) {
   const db = getDb();
   const current = getUserPreferences(userId);
 
   const categories = Array.isArray(prefs.categories)
-    ? prefs.categories
-        .map(c => ({
-          name: String(c.name || 'Custom Category').trim(),
-          keywords: Array.isArray(c.keywords)
-            ? [...new Set(c.keywords.map(k => String(k).trim()).filter(Boolean))]
-            : []
-        }))
-        .filter(c => c.keywords.length > 0)
+    ? normalizeCategoryList(prefs.categories)
     : current.categories;
 
   const regions = Array.isArray(prefs.regions) && prefs.regions.length > 0
     ? prefs.regions
     : current.regions;
 
-  const newsCount = prefs.newsCount !== undefined
-    ? Math.max(1, Math.min(50, Math.round(Number(prefs.newsCount) || 10)))
+  const parsedCount = Number(prefs.newsCount);
+  const newsCount = prefs.newsCount !== undefined && Number.isFinite(parsedCount)
+    ? Math.max(1, Math.min(50, Math.round(parsedCount)))
     : current.newsCount;
 
-  const minScore = prefs.minScore !== undefined
-    ? Math.max(0, Math.min(100, Math.round(Number(prefs.minScore) || 75)))
+  const parsedScore = Number(prefs.minScore);
+  const minScore = prefs.minScore !== undefined && Number.isFinite(parsedScore)
+    ? Math.max(0, Math.min(100, Math.round(parsedScore)))
     : current.minScore;
 
-  const lookbackHours = prefs.lookbackHours !== undefined
-    ? Math.max(6, Math.min(168, Math.round(Number(prefs.lookbackHours) || 72)))
+  const parsedLookback = Number(prefs.lookbackHours);
+  const lookbackHours = prefs.lookbackHours !== undefined && Number.isFinite(parsedLookback)
+    ? Math.max(6, Math.min(168, Math.round(parsedLookback)))
     : current.lookbackHours;
 
   const autoEmail = prefs.autoEmail !== undefined ? (prefs.autoEmail ? 1 : 0) : (current.autoEmail ? 1 : 0);

@@ -207,7 +207,7 @@
 
           <form id="addKeywordForm" class="add-keyword-bar">
             <select id="addKeywordCategory" class="select-input"></select>
-            <input type="text" id="newKeywordInput" placeholder="Add a new keyword..." required>
+            <input type="text" id="newKeywordInput" placeholder="Add keyword(s) — e.g. solar power, rooftop solar..." required>
             <button type="submit" class="btn btn-secondary">+ Add</button>
             <button type="button" id="newCategoryBtn" class="btn btn-outline" title="Add a new category">+ New Category</button>
           </form>
@@ -315,6 +315,34 @@
         <div class="modal-bottom">
           <button type="button" id="cancelAlarmModalBtn" class="btn btn-outline">Cancel</button>
           <button type="submit" id="saveAlarmBtn" class="btn btn-primary btn-glow">Save Alarm</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Add Category Modal -->
+  <div id="categoryModal" class="modal" style="display: none;">
+    <div class="modal-box">
+      <div class="modal-top">
+        <h3>Add New Category</h3>
+        <button id="closeCategoryModalBtn" class="close-x" type="button">&times;</button>
+      </div>
+      <form id="categoryForm">
+        <div class="modal-content">
+          <div id="categoryModalError" class="auth-alert" style="display: none;"></div>
+          <div class="form-group">
+            <label for="newCategoryNameInput">Category Name</label>
+            <input type="text" id="newCategoryNameInput" placeholder="e.g. Solar Energy, Aerospace, Pharma" maxlength="80" required>
+          </div>
+          <div class="form-group">
+            <label for="newCategoryKeywordsInput">Keywords / Parameters (Optional — comma separated)</label>
+            <input type="text" id="newCategoryKeywordsInput" placeholder="e.g. solar plant, rooftop solar, PV manufacturing">
+          </div>
+          <p style="font-size: 0.76rem; color: var(--text-muted);">You can add more keywords anytime after creating the category.</p>
+        </div>
+        <div class="modal-bottom">
+          <button type="button" id="cancelCategoryModalBtn" class="btn btn-outline">Cancel</button>
+          <button type="submit" id="saveCategoryBtn" class="btn btn-primary">Create Category</button>
         </div>
       </form>
     </div>

@@ -218,7 +218,20 @@ async function runScanForUser(user, overrides = {}) {
       }
     } else if (overrides.category && overrides.category !== 'All') {
       const matchedCat = prefs.categories.filter(c => c.name.toLowerCase() === String(overrides.category).toLowerCase());
-      if (matchedCat.length > 0) targetCategories = matchedCat;
+      if (matchedCat.length > 0) {
+        if (!matchedCat[0].keywords?.length) {
+          const err = new Error(`Category "${matchedCat[0].name}" has no keywords yet. Please add at least one keyword before scanning.`);
+          err.status = 400;
+          throw err;
+        }
+        targetCategories = matchedCat;
+      }
+    }
+
+    if (!targetCategories.some(c => Array.isArray(c.keywords) && c.keywords.length > 0)) {
+      const err = new Error('Please add at least one search keyword before running a scan.');
+      err.status = 400;
+      throw err;
     }
 
     const candidates = await discoverArticles({
@@ -598,8 +611,16 @@ app.get('/api/keywords', requireAuth, (req, res) => {
 app.post('/api/keywords', requireAuth, (req, res) => {
   try {
     const { categories, regions, newsCount, minScore, lookbackHours, autoEmail, autoSheet } = req.body || {};
-    if (categories !== undefined && !Array.isArray(categories)) {
-      return res.status(400).json({ error: 'Categories must be an array' });
+    if (categories !== undefined) {
+      if (!Array.isArray(categories)) {
+        return res.status(400).json({ error: 'Categories must be an array' });
+      }
+      for (const c of categories) {
+        const name = String(c?.name || '').trim();
+        if (!name || name.toLowerCase() === 'all' || name.toLowerCase() === 'all categories') {
+          return res.status(400).json({ error: 'Please provide a valid category name (cannot be empty or "All").' });
+        }
+      }
     }
     const updated = saveUserPreferences(req.user.id, {
       categories,
@@ -610,7 +631,7 @@ app.post('/api/keywords', requireAuth, (req, res) => {
       autoEmail,
       autoSheet
     });
-    log('info', `[User ${req.user.email}] Updated preferences/keywords (newsCount=${updated.newsCount})`);
+    log('info', `[User ${req.user.email}] Updated preferences/keywords (categories=${updated.categories.length}, newsCount=${updated.newsCount})`);
     res.json({ success: true, config: updated });
   } catch (err) {
     res.status(500).json({ error: 'Failed to save keywords: ' + err.message });

@@ -64,6 +64,14 @@ const el = {
   newKeywordInput: document.getElementById('newKeywordInput'),
   newCategoryBtn: document.getElementById('newCategoryBtn'),
   resetKeywordsBtn: document.getElementById('resetKeywordsBtn'),
+  categoryModal: document.getElementById('categoryModal'),
+  categoryForm: document.getElementById('categoryForm'),
+  newCategoryNameInput: document.getElementById('newCategoryNameInput'),
+  newCategoryKeywordsInput: document.getElementById('newCategoryKeywordsInput'),
+  categoryModalError: document.getElementById('categoryModalError'),
+  closeCategoryModalBtn: document.getElementById('closeCategoryModalBtn'),
+  cancelCategoryModalBtn: document.getElementById('cancelCategoryModalBtn'),
+  saveCategoryBtn: document.getElementById('saveCategoryBtn'),
 
   // Feed
   searchInput: document.getElementById('searchInput'),
@@ -258,10 +266,13 @@ function applyPreferencesToInputs() {
 }
 
 function readParametersFromInputs() {
+  const parsedCount = Number(el.newsCountInput.value);
+  const parsedScore = Number(el.minScoreInput.value);
+  const parsedLookback = Number(el.lookbackHoursInput.value);
   return {
-    newsCount: Math.max(1, Math.min(50, Number(el.newsCountInput.value) || 10)),
-    minScore: Math.max(0, Math.min(100, Number(el.minScoreInput.value) || 75)),
-    lookbackHours: Math.max(6, Math.min(168, Number(el.lookbackHoursInput.value) || 72)),
+    newsCount: Number.isFinite(parsedCount) && parsedCount > 0 ? Math.max(1, Math.min(50, Math.round(parsedCount))) : 10,
+    minScore: el.minScoreInput.value.trim() !== '' && Number.isFinite(parsedScore) ? Math.max(0, Math.min(100, Math.round(parsedScore))) : 75,
+    lookbackHours: Number.isFinite(parsedLookback) && parsedLookback > 0 ? Math.max(6, Math.min(168, Math.round(parsedLookback))) : 72,
     autoEmail: el.autoEmailInput.checked,
     autoSheet: el.autoSheetInput.checked
   };
@@ -282,7 +293,12 @@ async function fetchKeywords() {
   }
 }
 
-async function saveKeywords(extraParams = {}) {
+function cloneConfig(cfg) {
+  return JSON.parse(JSON.stringify(cfg));
+}
+
+async function saveKeywords(extraParams = {}, successToast = 'Parameters & keywords saved') {
+  const snapshot = cloneConfig(state.config);
   try {
     const payload = {
       ...state.config,
@@ -294,52 +310,68 @@ async function saveKeywords(extraParams = {}) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
-    if (handleUnauthorized(res)) return;
+    if (handleUnauthorized(res)) return false;
     const data = await res.json();
-    if (data.success) {
+    if (res.ok && data.success) {
       state.config = data.config;
       applyPreferencesToInputs();
+      renderCategoryTabs();
+      renderKeywordsTags();
       updateCategoryDropdowns();
-      showToast('Parameters & keywords saved');
-    } else {
-      showToast(data.error || 'Failed to save');
+      if (successToast) showToast(successToast);
+      return true;
     }
-  } catch {
-    showToast('Failed to save parameters');
-  }
-}
-
-function promptNewCategory() {
-  const catName = window.prompt('Enter new category name (e.g. Agriculture, Aerospace, Solar):');
-  if (!catName || !catName.trim()) return;
-  const clean = catName.trim();
-  const exists = (state.config.categories || []).some(c => c.name.toLowerCase() === clean.toLowerCase());
-  if (exists) {
-    showToast(`Category "${clean}" already exists`);
-    state.activeCategoryTab = (state.config.categories || []).find(c => c.name.toLowerCase() === clean.toLowerCase()).name;
+    state.config = snapshot;
     renderCategoryTabs();
     renderKeywordsTags();
     updateCategoryDropdowns();
-    return;
+    showToast(data.error || 'Failed to save');
+    return false;
+  } catch {
+    state.config = snapshot;
+    renderCategoryTabs();
+    renderKeywordsTags();
+    updateCategoryDropdowns();
+    showToast('Failed to save parameters');
+    return false;
   }
-  state.config.categories.push({ name: clean, keywords: [] });
-  state.activeCategoryTab = clean;
+}
+
+function openCategoryModal() {
+  el.categoryModalError.style.display = 'none';
+  el.newCategoryNameInput.value = '';
+  el.newCategoryKeywordsInput.value = '';
+  el.categoryModal.style.display = 'flex';
+  setTimeout(() => el.newCategoryNameInput.focus(), 40);
+}
+
+function closeCategoryModal() {
+  el.categoryModal.style.display = 'none';
+}
+
+async function deleteCurrentCategory() {
+  if (state.activeCategoryTab === 'All') return;
+  const cat = state.activeCategoryTab;
+  if (!confirm(`Delete the "${cat}" category and all its keywords?`)) return;
+
+  const prevTab = state.activeCategoryTab;
+  state.config.categories = (state.config.categories || []).filter(c => c.name !== cat);
+  state.activeCategoryTab = 'All';
+  if (state.feedCategory === cat) {
+    state.feedCategory = 'All';
+  }
   renderCategoryTabs();
   renderKeywordsTags();
   updateCategoryDropdowns();
-  saveKeywords();
-}
 
-function deleteCurrentCategory() {
-  if (state.activeCategoryTab === 'All') return;
-  const cat = state.activeCategoryTab;
-  if (confirm(`Delete the "${cat}" category and all its keywords?`)) {
-    state.config.categories = (state.config.categories || []).filter(c => c.name !== cat);
-    state.activeCategoryTab = 'All';
+  const ok = await saveKeywords({}, `Category "${cat}" deleted`);
+  if (!ok) {
+    state.activeCategoryTab = prevTab;
     renderCategoryTabs();
     renderKeywordsTags();
     updateCategoryDropdowns();
-    saveKeywords();
+  } else {
+    await fetchArticles();
   }
 }
 
@@ -374,7 +406,7 @@ function renderCategoryTabs() {
   addTab.style.border = '1px dashed var(--border)';
   addTab.style.color = 'var(--text-muted)';
   addTab.textContent = '+ New Category';
-  addTab.addEventListener('click', promptNewCategory);
+  addTab.addEventListener('click', openCategoryModal);
   container.appendChild(addTab);
 }
 
@@ -409,7 +441,7 @@ function renderKeywordsTags() {
         catObj.keywords = catObj.keywords.filter(k => k !== keyword);
         renderCategoryTabs();
         renderKeywordsTags();
-        saveKeywords();
+        saveKeywords({}, `Removed "${keyword}"`);
       }
     });
 
@@ -939,25 +971,106 @@ function setupEvents() {
 
   el.saveParamsBtn.addEventListener('click', () => saveKeywords());
 
-  el.addKeywordForm.addEventListener('submit', (e) => {
+  el.addKeywordForm.addEventListener('submit', async (e) => {
     e.preventDefault();
     const catName = el.addKeywordCategory.value;
-    const kw = el.newKeywordInput.value.trim();
-    if (!kw) return;
+    const rawInput = el.newKeywordInput.value.trim();
+    if (!rawInput) return;
 
     const catObj = (state.config.categories || []).find(c => c.name === catName);
-    if (catObj && !catObj.keywords.includes(kw)) {
-      catObj.keywords.push(kw);
-      el.newKeywordInput.value = '';
-      renderCategoryTabs();
-      renderKeywordsTags();
-      saveKeywords();
+    if (!catObj) {
+      showToast('Please create a category first');
+      openCategoryModal();
+      return;
     }
+
+    const incoming = rawInput.split(',').map(s => s.trim()).filter(Boolean);
+    const existingLower = new Set(catObj.keywords.map(k => k.toLowerCase()));
+    const added = [];
+    for (const kw of incoming) {
+      if (!existingLower.has(kw.toLowerCase())) {
+        existingLower.add(kw.toLowerCase());
+        catObj.keywords.push(kw);
+        added.push(kw);
+      }
+    }
+
+    if (added.length === 0) {
+      showToast('Keyword already exists in this category');
+      return;
+    }
+
+    el.newKeywordInput.value = '';
+    renderCategoryTabs();
+    renderKeywordsTags();
+    await saveKeywords({}, `Added ${added.length} keyword${added.length === 1 ? '' : 's'} to ${catObj.name}`);
   });
 
   if (el.newCategoryBtn) {
-    el.newCategoryBtn.addEventListener('click', promptNewCategory);
+    el.newCategoryBtn.addEventListener('click', openCategoryModal);
   }
+  el.closeCategoryModalBtn.addEventListener('click', closeCategoryModal);
+  el.cancelCategoryModalBtn.addEventListener('click', closeCategoryModal);
+
+  el.categoryForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    el.categoryModalError.style.display = 'none';
+
+    const cleanName = el.newCategoryNameInput.value.trim();
+    if (!cleanName || cleanName.toLowerCase() === 'all' || cleanName.toLowerCase() === 'all categories') {
+      el.categoryModalError.textContent = 'Please enter a valid category name (cannot be empty or "All").';
+      el.categoryModalError.style.display = 'block';
+      return;
+    }
+
+    const initialKeywords = [...new Set(
+      el.newCategoryKeywordsInput.value
+        .split(',')
+        .map(s => s.trim())
+        .filter(Boolean)
+    )];
+
+    const existing = (state.config.categories || []).find(
+      c => c.name.toLowerCase() === cleanName.toLowerCase()
+    );
+
+    let toastMsg = `Category "${cleanName}" created`;
+    if (existing) {
+      const seenLower = new Set(existing.keywords.map(k => k.toLowerCase()));
+      let mergedCount = 0;
+      for (const kw of initialKeywords) {
+        if (!seenLower.has(kw.toLowerCase())) {
+          seenLower.add(kw.toLowerCase());
+          existing.keywords.push(kw);
+          mergedCount++;
+        }
+      }
+      state.activeCategoryTab = existing.name;
+      toastMsg = mergedCount > 0
+        ? `Added ${mergedCount} keyword(s) to existing "${existing.name}"`
+        : `Switched to existing category "${existing.name}"`;
+    } else {
+      if (!Array.isArray(state.config.categories)) state.config.categories = [];
+      state.config.categories.push({ name: cleanName, keywords: initialKeywords });
+      state.activeCategoryTab = cleanName;
+      if (initialKeywords.length > 0) {
+        toastMsg = `Category "${cleanName}" created with ${initialKeywords.length} keyword(s)`;
+      }
+    }
+
+    el.saveCategoryBtn.disabled = true;
+    el.saveCategoryBtn.textContent = 'Saving...';
+    const ok = await saveKeywords({}, toastMsg);
+    el.saveCategoryBtn.disabled = false;
+    el.saveCategoryBtn.textContent = 'Create Category';
+
+    if (ok) {
+      closeCategoryModal();
+    } else {
+      el.categoryModalError.textContent = 'Could not save category. Please try again.';
+      el.categoryModalError.style.display = 'block';
+    }
+  });
 
   el.resetKeywordsBtn.addEventListener('click', async () => {
     if (confirm('Reset your keywords back to default settings?')) {
