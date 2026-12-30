@@ -386,6 +386,7 @@ function renderCategoryTabs() {
     state.activeCategoryTab = 'All';
     renderCategoryTabs();
     renderKeywordsTags();
+    updateCategoryDropdowns();
   });
   container.appendChild(allBtn);
 
@@ -397,6 +398,7 @@ function renderCategoryTabs() {
       state.activeCategoryTab = cat.name;
       renderCategoryTabs();
       renderKeywordsTags();
+      updateCategoryDropdowns();
     });
     container.appendChild(btn);
   });
@@ -463,12 +465,15 @@ function renderKeywordsTags() {
 }
 
 function updateCategoryDropdowns() {
+  const prevAddCat = el.addKeywordCategory.value;
   el.addKeywordCategory.innerHTML = '';
   (state.config.categories || []).forEach(cat => {
     const opt = document.createElement('option');
     opt.value = cat.name;
     opt.textContent = cat.name;
     if (state.activeCategoryTab !== 'All' && cat.name === state.activeCategoryTab) {
+      opt.selected = true;
+    } else if (state.activeCategoryTab === 'All' && prevAddCat && cat.name === prevAddCat) {
       opt.selected = true;
     }
     el.addKeywordCategory.appendChild(opt);
@@ -970,6 +975,14 @@ function setupEvents() {
   });
 
   el.saveParamsBtn.addEventListener('click', () => saveKeywords());
+
+  el.addKeywordCategory.addEventListener('change', () => {
+    if (state.activeCategoryTab !== 'All') {
+      state.activeCategoryTab = el.addKeywordCategory.value;
+      renderCategoryTabs();
+      renderKeywordsTags();
+    }
+  });
 
   el.addKeywordForm.addEventListener('submit', async (e) => {
     e.preventDefault();
