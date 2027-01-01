@@ -13,7 +13,7 @@ import {
   readExistingUrlsFromSheet
 } from './sheets.js';
 import { runCycle } from './index.js';
-import { stableKey, log, getScheduleConfig } from './utils.js';
+import { stableKey, log, getScheduleConfig, buildPersonalSheetUrl } from './utils.js';
 import {
   getDb,
   sanitizeUser,
@@ -128,7 +128,7 @@ async function syncPendingUserArticles(user, { minScoreOverride } = {}) {
     const pending = stored.filter(a => !a.sheetSynced);
 
     const { sheets, spreadsheetId, mode } = await resolveUserSheet(freshUser);
-    const sheetUrl = `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`;
+    const sheetUrl = buildPersonalSheetUrl(spreadsheetId, freshUser?.email || user.email);
 
     if (pending.length === 0) {
       return { syncedCount: 0, sheetUrl, spreadsheetId, mode };
@@ -288,7 +288,7 @@ async function runScanForUser(user, overrides = {}) {
     // Sync qualified + any previously unsynced items to user's personal Google Sheet automatically
     let sheetsSynced = 0;
     let sheetsError = null;
-    let sheetUrl = user.personal_sheet_url || null;
+    let sheetUrl = buildPersonalSheetUrl(user.personal_sheet_id, user.email);
 
     if (shouldSheet) {
       try {
@@ -741,7 +741,7 @@ app.post('/api/articles/push', requireAuth, async (req, res) => {
     markUserArticlesSheetSynced(req.user.id, [stableKey(item.article || item)]);
     res.json({
       success: true,
-      sheetUrl: `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`,
+      sheetUrl: buildPersonalSheetUrl(spreadsheetId, req.user.email),
       message: 'Article saved to your personal Google Sheet'
     });
   } catch (err) {
@@ -764,7 +764,7 @@ app.post('/api/articles/email', requireAuth, async (req, res) => {
       req.user.email,
       req.user.name,
       articles,
-      req.user.personal_sheet_url
+      buildPersonalSheetUrl(req.user.personal_sheet_id, req.user.email)
     );
 
     if (emailRes.sent) {
@@ -832,7 +832,7 @@ app.post('/api/sheet/create', requireAuth, async (req, res) => {
       success: true,
       connected: true,
       sheetId: spreadsheetId,
-      sheetUrl: `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`,
+      sheetUrl: buildPersonalSheetUrl(spreadsheetId, freshUser.email),
       syncedCount: stored.length,
       message: `Created your personal Google Sheet and synced ${stored.length} articles!`
     });
@@ -870,7 +870,7 @@ app.post('/api/sheet/config', requireAuth, async (req, res) => {
         success: true,
         connected: true,
         sheetId: spreadsheetId,
-        sheetUrl: `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`,
+        sheetUrl: buildPersonalSheetUrl(spreadsheetId, updatedUser.email),
         syncedCount: toSync.length,
         message: `Connected! Synced ${toSync.length} articles to your Google Sheet.`
       });
@@ -879,7 +879,7 @@ app.post('/api/sheet/config', requireAuth, async (req, res) => {
         success: true,
         connected: false,
         sheetId: targetId,
-        sheetUrl: `https://docs.google.com/spreadsheets/d/${targetId}/edit`,
+        sheetUrl: buildPersonalSheetUrl(targetId, updatedUser.email),
         error: err.message
       });
     }
@@ -900,7 +900,7 @@ app.get('/api/status', requireAuth, async (req, res) => {
     let sheetsConnected = false;
     let sheetsError = null;
     let sheetId = user.personal_sheet_id || null;
-    let sheetUrl = user.personal_sheet_url || null;
+    let sheetUrl = buildPersonalSheetUrl(sheetId, user.email);
     let sheetsMode = null;
     let effectiveUnsyncedCount = unsyncedCount;
 
@@ -909,7 +909,7 @@ app.get('/api/status', requireAuth, async (req, res) => {
         const resolved = await resolveUserSheet(user);
         sheetsConnected = Boolean(resolved.sheets);
         sheetId = resolved.spreadsheetId;
-        sheetUrl = `https://docs.google.com/spreadsheets/d/${sheetId}/edit`;
+        sheetUrl = buildPersonalSheetUrl(sheetId, user.email);
         sheetsMode = resolved.mode;
 
         if (sheetsConnected && prefs.autoSheet && effectiveUnsyncedCount > 0) {

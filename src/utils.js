@@ -19,6 +19,14 @@ export function stableKey(article) {
   return cleanText(article.title).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 }
 
+export function buildPersonalSheetUrl(sheetId, userEmail = '') {
+  if (!sheetId) return null;
+  const base = `https://docs.google.com/spreadsheets/d/${sheetId}/edit`;
+  const cleanEmail = String(userEmail || '').trim().toLowerCase();
+  if (!cleanEmail) return base;
+  return `${base}?authuser=${encodeURIComponent(cleanEmail)}&usp=sharing`;
+}
+
 export function log(level, ...args) {
   const levels = { error: 0, warn: 1, info: 2, debug: 3 };
   const configured = levels[(process.env.LOG_LEVEL || 'info').toLowerCase()] ?? 2;

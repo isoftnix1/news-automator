@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stableKey } from './utils.js';
+import { buildPersonalSheetUrl } from './utils.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.resolve(__dirname, '../data');
@@ -155,7 +156,7 @@ export function sanitizeUser(row) {
     isVerified: Boolean(row.is_verified),
     hasGoogleSheetToken,
     personalSheetId: row.personal_sheet_id || null,
-    personalSheetUrl: row.personal_sheet_url || (row.personal_sheet_id ? `https://docs.google.com/spreadsheets/d/${row.personal_sheet_id}/edit` : null),
+    personalSheetUrl: buildPersonalSheetUrl(row.personal_sheet_id, row.email) || row.personal_sheet_url || null,
     createdAt: row.created_at
   };
 }
@@ -316,7 +317,8 @@ export function updateUserGoogleTokens(userId, tokens) {
 
 export function updateUserSheet(userId, sheetId) {
   const db = getDb();
-  const sheetUrl = sheetId ? `https://docs.google.com/spreadsheets/d/${sheetId}/edit` : null;
+  const user = findUserById(userId);
+  const sheetUrl = buildPersonalSheetUrl(sheetId, user?.email);
   db.prepare('UPDATE users SET personal_sheet_id = ?, personal_sheet_url = ?, updated_at = ? WHERE id = ?')
     .run(sheetId || null, sheetUrl, new Date().toISOString(), Number(userId));
   return findUserById(userId);

@@ -449,20 +449,50 @@ export function getOAuthSheetsClient(tokens, onTokensUpdate = null) {
 }
 
 async function shareSpreadsheetWithUser(driveClient, fileId, userEmail) {
-  if (!userEmail) return;
-  try {
-    await driveClient.permissions.create({
-      fileId,
-      sendNotificationEmail: false,
-      requestBody: {
-        type: 'user',
-        role: 'writer',
-        emailAddress: userEmail
+  if (userEmail) {
+    try {
+      await driveClient.permissions.create({
+        fileId,
+        sendNotificationEmail: false,
+        requestBody: {
+          type: 'user',
+          role: 'writer',
+          emailAddress: userEmail
+        }
+      });
+      log('info', `[Sheets] Shared personal sheet ${fileId} with ${userEmail}`);
+    } catch (err) {
+      // Non-Google accounts (e.g., Outlook/custom domains) sometimes reject sendNotificationEmail:false
+      try {
+        await driveClient.permissions.create({
+          fileId,
+          sendNotificationEmail: true,
+          requestBody: {
+            type: 'user',
+            role: 'writer',
+            emailAddress: userEmail
+          }
+        });
+        log('info', `[Sheets] Shared personal sheet ${fileId} with ${userEmail} (email notification enabled)`);
+      } catch (err2) {
+        log('warn', `[Sheets] Could not share sheet ${fileId} with ${userEmail}: ${err2.message}`);
       }
-    });
-    log('info', `[Sheets] Shared personal sheet ${fileId} with ${userEmail}`);
-  } catch (err) {
-    log('warn', `[Sheets] Could not share sheet ${fileId} with ${userEmail}: ${err.message}`);
+    }
+  }
+
+  // Allow link-based read access by default so opening from Outlook or another browser profile never prompts "Request access"
+  if (process.env.SHEET_ANYONE_READER !== 'false') {
+    try {
+      await driveClient.permissions.create({
+        fileId,
+        requestBody: {
+          type: 'anyone',
+          role: 'reader'
+        }
+      });
+    } catch (err) {
+      log('debug', `[Sheets] Optional link-reader permission skipped for ${fileId}: ${err.message}`);
+    }
   }
 }
 
@@ -532,8 +562,11 @@ export async function ensureUserPersonalSheet(user, { onTokensUpdate, onSheetCre
   const sheetTitle = `News Monitor - ${user.email}`;
 
   if (hasUserOAuth) {
-    const sheets = getOAuthSheetsClient(userTokens, onTokensUpdate);
+    const auth = createOAuthAuthClient(userTokens, onTokensUpdate);
+    const sheets = google.sheets({ version: 'v4', auth });
+    const drive = google.drive({ version: 'v3', auth });
     const created = await createUserSpreadsheet(sheets, sheetTitle);
+    await shareSpreadsheetWithUser(drive, created.spreadsheetId, null);
     if (onSheetCreated) onSheetCreated(created.spreadsheetId);
     return { sheets, spreadsheetId: created.spreadsheetId, mode: 'oauth' };
   }
